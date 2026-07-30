@@ -1,0 +1,106 @@
+"""Assemble a normalized ``Sheet`` per PDF page.
+
+``extract_sheet`` classifies the page (text layer, template, sheet type), fills
+``text_spans`` (always — native words, or OCR words on unreadable pages),
+dispatches to the MAIN/FAB title-block + BOM extractors, and sets an
+``extraction_confidence`` + ``extraction_notes`` that guarantee unreadable or
+unrecognized sheets can never read as clean.
+
+Confidence contract (drives the NEEDS_REVIEW threshold downstream):
+  * clean native + recognized template -> 1.0
+  * vector_only / raster_scan (OCR path) -> <= 0.5, note "OCR - verify manually"
+  * UNKNOWN template -> <= 0.5, note "unrecognized template"
+"""
+
+from __future__ import annotations
+
+import fitz
+
+from ..ingest.classify import classify_sheet, classify_text_layer
+from ..models import (
+    BBox,
+    Sheet,
+    TemplateFamily,
+    TextLayer,
+    TextSpan,
+)
+from . import bom as bom_mod
+from . import titleblock as tb_mod
+from .ocr import ocr_page
+
+# Any sheet at or below this reads as NEEDS_REVIEW upstream, never PASS.
+REVIEW_CONFIDENCE = 0.5
+
+
+def _native_text_spans(page) -> list[TextSpan]:
+    spans: list[TextSpan] = []
+    for w in page.get_text("words"):
+        text = (w[4] or "").strip()
+        if not text:
+            continue
+        spans.append(
+            TextSpan(
+                text=text,
+                bbox=BBox(x0=w[0], y0=w[1], x1=w[2], y1=w[3]),
+                source="native",
+                confidence=1.0,
+            )
+        )
+    return spans
+
+
+def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
+    """Build the ``Sheet`` for a single already-open ``fitz`` page."""
+    filename = pdf_path.rsplit("/", 1)[-1]
+    text_layer = classify_text_layer(page)
+    template, sheet_type, is_bom_sheet = classify_sheet(page, filename)
+
+    sheet = Sheet(
+        page_no=page_no,
+        source_path=pdf_path,
+        sheet_type=sheet_type,
+        template=template,
+        text_layer=text_layer,
+        page_width=float(page.rect.width),
+        page_height=float(page.rect.height),
+        is_bom_sheet=is_bom_sheet,
+    )
+
+    notes: list[str] = []
+
+    if text_layer is TextLayer.NATIVE_TEXT:
+        # Trust native extraction — but only if we recognize the template.
+        sheet.text_spans = _native_text_spans(page)
+        if template is TemplateFamily.UNKNOWN:
+            sheet.extraction_confidence = 0.4
+            notes.append("unrecognized template")
+        else:
+            sheet.title_block = tb_mod.extract_titleblock(page, template, filename)
+            if is_bom_sheet:
+                sheet.bom_rows = bom_mod.extract_bom(page, template)
+            sheet.extraction_confidence = 1.0
+    else:
+        # Vector-only or raster: the vector-text trap. OCR and force review.
+        sheet.text_spans = ocr_page(page)
+        sheet.extraction_confidence = 0.3
+        notes.append("OCR - verify manually")
+        if not sheet.text_spans:
+            notes.append("OCR produced no tokens")
+            sheet.extraction_confidence = 0.1
+        if template is TemplateFamily.UNKNOWN:
+            notes.append("unrecognized template")
+
+    sheet.extraction_notes = notes
+    return sheet
+
+
+def extract_document(pdf_path: str) -> list[Sheet]:
+    """Extract every page of a PDF into a list of ``Sheet``s."""
+    sheets: list[Sheet] = []
+    doc = fitz.open(pdf_path)
+    try:
+        for i, page in enumerate(doc):
+            sheets.append(extract_sheet(pdf_path, i, page))
+    finally:
+        doc.close()
+    return sheets
