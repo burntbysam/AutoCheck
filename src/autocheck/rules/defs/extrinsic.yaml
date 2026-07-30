@@ -1,0 +1,41 @@
+# Extrinsic — interface only in v1.0. These are wired but self-disable to
+# NEEDS_REVIEW (never PASS) because the data sources are not integrated this
+# milestone. Their required_context fields are populated from the --job YAML;
+# when absent the engine records NEEDS_REVIEW with a "missing job context" reason.
+#
+# They reuse existing primitives so they exercise the extrinsic self-disable path
+# end-to-end. Wiring real work-order / engineering-BOM / spec sources is future work.
+rules:
+  - id: EX-JOB-MATCH
+    title: Job number & customer match the work order
+    rule_class: extrinsic
+    required_context: ["work_order"]     # v1.0: work_order is None -> SKIPPED
+    templates: ["main"]
+    regions: ["title_block"]
+    check: contamination_scan
+    params:
+      message: 'JOB — Job "{found}" on the sheet does not match the work-order job {expected}.'
+      message_field: 'TITLE BLOCK — {field} job "{found}" does not match the work-order job {expected}.'
+
+  - id: EX-BOM-MATCH
+    title: BOM part numbers & quantities match the engineering BOM
+    rule_class: extrinsic
+    required_context: ["expected_bom"]   # v1.0: expected_bom is None -> SKIPPED
+    templates: ["*"]
+    requires_bom: true
+    regions: ["bom"]
+    check: bom_item_sequence      # placeholder primitive; real reconciliation is future work
+    params:
+      message: 'BOM — Does not reconcile against the engineering BOM.'
+
+  - id: EX-RATINGS
+    title: Ratings match the job spec
+    rule_class: extrinsic
+    required_context: ["job_spec"]       # v1.0: job_spec is None -> SKIPPED
+    sheet_types: ["A5"]
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: job_number
+      message: 'RATINGS — Do not match the job spec.'

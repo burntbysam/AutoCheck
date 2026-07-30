@@ -1,0 +1,22 @@
+# Intrinsic — internal consistency.
+rules:
+  - id: IC-BOM-ITEM-SEQ
+    title: BOM item numbers sequential and unique
+    rule_class: intrinsic
+    templates: ["*"]
+    requires_bom: true
+    regions: ["bom"]
+    check: bom_item_sequence
+    params:
+      message: 'BOM — Item numbering problem.'
+      message_dup: 'BOM — Item number {found} appears more than once. Item numbers must be unique.'
+      message_gap: 'BOM — Item number(s) {found} are missing from the sequence. Item numbers must run 1..N with no gaps.'
+
+  - id: IC-SHEET-COUNT
+    title: '"SHEET x OF y" agrees with the page count'
+    rule_class: intrinsic
+    templates: ["*"]
+    regions: ["title_block"]
+    check: sheet_count_consistency
+    params:
+      message: 'TITLE BLOCK — The sheet callout reads "{found}" but this drawing has {expected}. Correct the SHEET x OF y callout.'

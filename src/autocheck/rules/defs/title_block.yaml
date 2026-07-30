@@ -1,0 +1,60 @@
+# Intrinsic — title block. Main nVent/Calvert template (A5/CG/I).
+rules:
+  - id: TB-JOB-POPULATED
+    title: Job/project number populated
+    rule_class: intrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: job_number
+      message: 'TITLE BLOCK — The PROJECT NUMBER field is {found}. Fill in the job/project number.'
+      missing_message: 'TITLE BLOCK — Could not locate the PROJECT NUMBER field. Verify it by hand.'
+
+  - id: TB-CUSTOMER-POPULATED
+    title: Customer populated
+    rule_class: intrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: customer
+      message: 'TITLE BLOCK — The CUST field is {found}. Fill in the customer name.'
+      missing_message: 'TITLE BLOCK — Could not locate the CUST field. Verify it by hand.'
+
+  - id: TB-DWGNO-POPULATED
+    title: Drawing number populated
+    rule_class: intrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: drawing_number
+      message: 'TITLE BLOCK — The drawing number is {found}. Fill in the drawing number.'
+      missing_message: 'TITLE BLOCK — Could not locate the drawing number. Verify it by hand.'
+
+  - id: TB-SCALE-POPULATED
+    title: Scale populated
+    rule_class: intrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: scale
+      allow_values: ["NTS"]
+      message: 'TITLE BLOCK — The SCALE field is {found}. Enter a scale (NTS is acceptable).'
+      missing_message: 'TITLE BLOCK — Could not locate the SCALE field. Verify it by hand.'
+
+  - id: TB-DWGNO-FORMAT
+    title: Drawing number matches the standard pattern
+    rule_class: intrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    check: field_matches_regex
+    params:
+      field: drawing_number
+      pattern_context: drawing_number_pattern
+      derive_from_job: true
+      expected_label: '[JOB#]-XXX-Y(YY) e.g. 8601-131-A5'
+      message: 'TITLE BLOCK — Drawing number reads "{found}" which does not match the standard pattern {expected}. Correct the drawing number.'
+      missing_message: 'TITLE BLOCK — Could not read the drawing number to check its format. Verify by hand.'

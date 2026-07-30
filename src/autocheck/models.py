@@ -215,7 +215,13 @@ class JobContext(BaseModel):
     drawing_number_pattern: Optional[str] = None          # regex; default derived from job_number
     current_revision: Optional[str] = None
     discrete_job_numbers: list[str] = Field(default_factory=list)
-    expected_bom: Optional[list[dict]] = None             # reserved for extrinsic BOM checks
+
+    # Reserved extrinsic sources — stay None in v1.0 (no data-source integration),
+    # which makes every extrinsic rule bound to them self-disable to NEEDS_REVIEW
+    # and report as SKIPPED. Wiring these is the next-milestone job.
+    expected_bom: Optional[list[dict]] = None             # engineering BOM
+    work_order: Optional[dict] = None                     # job#/customer source of truth
+    job_spec: Optional[dict] = None                       # ratings source of truth
 
     def has(self, *fields: str) -> bool:
         """True only if every named field is populated (non-empty)."""
@@ -270,10 +276,13 @@ class Finding(BaseModel):
     def dedup_key(self) -> tuple:
         """Identity for 'unique text error' counting (the stamp's B counter).
 
-        Two findings with the same rule, page, region and found-text are the same
-        error surfaced twice and count once.
+        Keyed by LOCATION, not value: three separate '8600' tokens printed at
+        three spots on a sheet are three distinct errors (205-I -> B=3), while the
+        same printed token caught twice by overlapping detectors (same bbox) counts
+        once. Falls back to found/message text when no bbox is available.
         """
-        return (self.rule_id, self.page_no, self.region.value, (self.found or self.message))
+        loc = (round(self.bbox.x0), round(self.bbox.y0)) if self.bbox else (self.found or self.message)
+        return (self.rule_id, self.page_no, self.region.value, loc)
 
 
 class CheckOutcome(BaseModel):
@@ -346,12 +355,20 @@ class PageReport(BaseModel):
 
     @property
     def b_count(self) -> int:
-        """Unique surviving BOM/title-block text errors — the stamp B counter.
+        """Unique surviving BOM/title-block ERRORS — the stamp B counter.
 
-        Counts unique FAILs plus unique NEEDS_REVIEW: a sheet that could not be
-        checked must not read as clean. Deduped by Finding.dedup_key.
+        Counts unique FAIL findings only (concrete errors), matching the reference
+        stamp (e.g. 205-I -> B=3). NEEDS_REVIEW does NOT inflate B; it keeps the
+        sheet from being clean via ``page_status`` and shows in the stamp status
+        line instead. Deduped by Finding.dedup_key.
         """
-        keys = {f.dedup_key for f in self.findings if not f.suppressed}
+        keys = {f.dedup_key for f in self.findings if f.status is Status.FAIL and not f.suppressed}
+        return len(keys)
+
+    @property
+    def review_count(self) -> int:
+        """Unique NEEDS_REVIEW findings — surfaced in the stamp status, not in B."""
+        keys = {f.dedup_key for f in self.findings if f.status is Status.NEEDS_REVIEW and not f.suppressed}
         return len(keys)
 
     @property
@@ -376,8 +393,24 @@ class DocumentReport(BaseModel):
 
     @property
     def b_count(self) -> int:
-        """Total unique surviving text errors across the document (stamp B)."""
-        keys = {f.dedup_key for p in self.page_reports for f in p.findings if not f.suppressed}
+        """Total unique surviving FAIL text errors across the document (stamp B)."""
+        keys = {
+            f.dedup_key
+            for p in self.page_reports
+            for f in p.findings
+            if f.status is Status.FAIL and not f.suppressed
+        }
+        return len(keys)
+
+    @property
+    def review_count(self) -> int:
+        """Total unique NEEDS_REVIEW findings across the document."""
+        keys = {
+            f.dedup_key
+            for p in self.page_reports
+            for f in p.findings
+            if f.status is Status.NEEDS_REVIEW and not f.suppressed
+        }
         return len(keys)
 
     @property

@@ -1,0 +1,16 @@
+# Intrinsic — contamination (ported from v1.3, whitelist model).
+# Flags any job-shaped token whose job code != this job's number.
+# Requires job_number in the JobContext; self-disables to NEEDS_REVIEW without it.
+# Suppression is SCRAPPED for v1.0 (engine ships empty); reconciliation still asserted.
+rules:
+  - id: CONTAM-JOB
+    title: Foreign job/project number on the sheet
+    rule_class: intrinsic
+    required_context: ["job_number"]
+    templates: ["*"]
+    regions: ["title_block", "bom", "detail"]
+    check: contamination_scan
+    params:
+      message: 'CONTAMINATION — Found job/project number "{found}" but this drawing belongs to job {expected}. This looks like content from another job. Correct it to {expected}.'
+      message_field: 'TITLE BLOCK — The {field} shows job "{found}" but this drawing belongs to job {expected}. Correct it to {expected}.'
+    suppression: []   # v1.0: none (no 300-series, no BUS SECTION)
