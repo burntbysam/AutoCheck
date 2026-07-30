@@ -43,12 +43,29 @@ def build_run_summary(reports: list[DocumentReport],
         lines.append("  (none)")
     lines.append("")
 
-    lines.append(f"Rules SKIPPED for missing reference data ({len(rules_skipped)}):")
-    if rules_skipped:
-        for r in rules_skipped:
+    # Two different kinds of "skipped", and conflating them is what makes a
+    # warning banner meaningless. Extrinsic checks having no data source is a
+    # standing, known v1.0 condition present on EVERY run; a check that could not
+    # run on THIS sheet (unreadable page, missing job context) is a real alarm.
+    extrinsic_skips = [r for r in rules_skipped if "missing reference data" in r]
+    blocking_skips = [r for r in rules_skipped if "missing reference data" not in r]
+
+    lines.append(f"Checks NOT PERFORMED on these sheets ({len(blocking_skips)}):")
+    if blocking_skips:
+        for r in blocking_skips:
             lines.append(f"  ! {r}   -> affected sheets are NOT fully verified")
     else:
-        lines.append("  (none - all applicable rules had the data they needed)")
+        lines.append("  (none - every applicable check ran)")
+    lines.append("")
+
+    lines.append(f"Extrinsic checks unavailable in v1.0 - no data source ({len(extrinsic_skips)}):")
+    if extrinsic_skips:
+        for r in extrinsic_skips:
+            lines.append(f"  - {r}")
+        lines.append("  (expected: these compare against external sources that are "
+                     "not wired up yet)")
+    else:
+        lines.append("  (none)")
     lines.append("")
 
     # Unchecked / not-clean sheets: any page that is not an affirmative PASS.
@@ -69,10 +86,14 @@ def build_run_summary(reports: list[DocumentReport],
         lines.append("  (none - every sheet affirmatively passed every check)")
     lines.append("")
 
-    if n_review or rules_skipped:
+    # The loud banner fires only for a genuinely partial check — an unverified
+    # sheet or a check that could not run — NOT for the standing absence of
+    # extrinsic data sources, which is true of every v1.0 run and would train
+    # readers to ignore the warning.
+    if n_review or n_fail or blocking_skips:
         lines.append("WARNING: this run is a PARTIAL check. Sheets marked "
-                     "NEEDS_REVIEW and rules skipped above were not verified "
-                     "clean. Do not treat this as a complete pass.")
+                     "NEEDS_REVIEW and checks not performed above were not "
+                     "verified clean. Do not treat this as a complete pass.")
         lines.append("")
 
     lines.append("=" * 64)

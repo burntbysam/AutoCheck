@@ -137,6 +137,70 @@ PASS explicitly), `JobContext`, `Reconciliation` (+`ReconciliationError`),
 - OCR render scale: PyMuPDF matrix 4× ≈ 288 dpi; convert OCR pixel boxes back to
   PDF points by dividing by the scale.
 
+## Verification findings (independent verifier, 2026-07-30) — lessons that cost time
+
+**The vector-text trap has a HYBRID form, and an absolute char threshold does not
+catch it.** The first implementation classified `vector_only` when native chars
+< 200 AND drawings > 400. Independent verification took the real `8601-205-I`
+(wrong-job "8600" printed 3x in geometry), overlaid a native-text title block to
+~200 chars, and it classified `native_text` with confidence 1.0 and earned a full
+`checked by SS / No Issues / B=0` clean stamp. AutoCAD produces exactly this
+hybrid routinely: TrueType title block exports as real text, SHX body exports as
+line geometry. **Fix: the primary test is spatial COVERAGE** — split the page into
+a 6x6 grid and compare cells containing native text against cells containing
+vector geometry. Measured: trap 0.06, hybrid 0.25, lowest legitimate sheet
+(011-CG) 1.21, 131-A5 1.33, 141F 3.09. Threshold 0.60. The chars-per-drawing
+ratio (threshold 0.20) is kept as a second, independent test. Either one firing
+means `vector_only`. Locked by `tests/test_vector_trap.py`.
+
+**Defense in depth: classification must not be the only gate.** `extract_sheet`
+now also drops confidence to 0.4 when a template is recognized but its identity
+fields (`job_number` / `drawing_number`) could not actually be read — if we could
+not read the fields that define the template, we did not read the sheet.
+
+**A green corpus result can be hollow.** `8601-141F` passed clean while only ONE
+rule (IC-SHEET-COUNT) substantively checked anything across six pages: the
+title-block rules are scoped `templates:[main]` so none apply to FAB, and
+`IC-BOM-ITEM-SEQ` was a structural no-op because FAB item numbers are
+alphanumeric (`A.0100`) so `row_no` is never parsed — it returned an affirmative
+PASS having examined zero rows. FAB sheets now report extraction_confidence 0.5
+and route to NEEDS_REVIEW. To earn a real PASS, FAB needs alphanumeric item-number
+parsing and FAB-scoped title-block rules. **Count rules that substantively ran,
+not sheets that came back green.**
+
+**Anchored regexes skip silently and report PASS.** `re.match(r"(\d{4})")` on the
+drawing number never matched FAB's `A-8601-141`, so CONTAM-JOB recorded PASS
+without performing any check. Now uses `re.search`, and a job code that cannot be
+located at all yields NEEDS_REVIEW, not silence.
+
+**A warning that always fires is not a warning.** The run summary's PARTIAL banner
+fired on every run because extrinsic checks are always absent in v1.0, training
+readers to ignore it. Skips are now split: "Checks NOT PERFORMED on these sheets"
+(real alarm, drives the banner) vs "Extrinsic checks unavailable in v1.0" (a
+standing footnote that does not).
+
+**Other fixes from the same pass:** `build_run_summary` was being called with
+`RuleDef` objects and the `JobContext` instead of rule-ID lists, so the section
+answering "what didn't get checked" printed populated context fields as missing;
+summary-page row separators were drawn through the next row's text; bbox-less
+page notes all stacked at one anchor so six findings rendered as one icon; a
+stamp that could not be placed clear of content set `fallback=True` with a
+"MANUAL REVIEW advised" note that was never surfaced anywhere (141F ships with a
+stamp cutting through `*CAL8601N141*`) — now echoed to the CLI and the run
+summary; `run_summary.txt` had a fixed name so a second run silently overwrote
+the first (now timestamped); the findings JSON was written twice.
+
+**The reconciliation invariant is currently tautological.** Every primitive
+returns `raw_matches == len(findings)` and suppression is empty, so
+`raw == surviving + suppressed` holds by identity. It is correctly wired and
+`require()` does raise when unbalanced, but it proves nothing about v1.0. It earns
+its keep when suppression rules or batched primitives land.
+
+**Still unexercised by this corpus:** the red-rectangle markup path (zero `Square`
+annotations produced — no FAIL finding with a bbox exists in the corpus) and
+`--flatten`. Do not trust either until a drawing with a locatable text error is
+added.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`

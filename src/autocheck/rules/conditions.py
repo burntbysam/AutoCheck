@@ -350,13 +350,28 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
     # IDENTITY check: the drawing's own job/project/drawing-number must be this job.
     for fld in params.get("identity_fields", ["job_number", "drawing_number"]):
         cell = sheet.title_block.get(fld)
-        if cell and cell.value:
-            v = cell.value.strip()
-            m = re.match(r"(\d{4})", v)
-            code = m.group(1) if m else (v if v.isdigit() and len(v) == 4 else None)
-            if code and code != job:
-                _emit(code, cell, Region.TITLE_BLOCK,
-                      params.get("message_field", params["message"]), field=fld)
+        if not (cell and (cell.value or "").strip()):
+            continue
+        v = cell.value.strip()
+        # Find the job code anywhere in the field, not just at the start: FAB
+        # drawing numbers are prefixed (e.g. "A-8601-141"). An anchored match
+        # silently skipped those and the rule reported PASS without checking.
+        m = re.search(r"(?<!\d)(\d{4})(?!\d)", v)
+        code = m.group(1) if m else None
+        if code is None:
+            # A job code we cannot locate is a check we did not perform. Say so
+            # rather than passing it silently.
+            findings.append(_mk(
+                params["_rule_id"], params, status=Status.NEEDS_REVIEW, page_no=sheet.page_no,
+                sheet_type=sheet.sheet_type, region=Region.TITLE_BLOCK,
+                message=f"NEEDS REVIEW — could not read a job number out of the "
+                        f"{fld.replace('_', ' ')} \"{v}\" to compare against job {job}. "
+                        f"Verify by hand.",
+                bbox=cell.bbox, found=v, expected=job, confidence=0.4))
+            continue
+        if code != job:
+            _emit(code, cell, Region.TITLE_BLOCK,
+                  params.get("message_field", params["message"]), field=fld)
 
     # Optional BODY scan (default OFF in v1.0 — see docstring). Constrained to a job
     # family regex so it cannot match arbitrary part/catalog numbers like 1100182.

@@ -35,7 +35,6 @@ def check(
     from .rules.loader import load_rules
     from .reference.context import load_job_context
     from .report.writer import write_annotated_pdf
-    from .report.findings_json import write_findings_json
     from .report.run_summary import build_run_summary
 
     ctx = load_job_context(job)
@@ -49,18 +48,52 @@ def check(
         raise typer.Exit(1)
 
     reports = []
+    ran: set[str] = set()
+    skipped: dict[str, str] = {}
+    placement_warnings: list[str] = []
+
     for pdf in pdfs:
         sheets = extract_document(str(pdf))
         report = evaluate_document(sheets, ctx, rules)
         reports.append(report)
+
+        # Which rules actually produced a verdict, and which self-disabled for
+        # missing reference data. Derived from real outcomes, not from the rule
+        # list, so the summary can never claim a skipped rule was run.
+        for page in report.page_reports:
+            for o in page.outcomes:
+                if o.skipped_reason and o.finding is None:
+                    skipped[o.rule_id] = o.skipped_reason
+                else:
+                    ran.add(o.rule_id)
+
+        # write_annotated_pdf writes the findings JSON alongside the PDF itself.
         out_pdf = write_annotated_pdf(str(pdf), report, out_dir, initials, flatten=flatten)
-        write_findings_json(report, out_dir / (Path(out_pdf).stem + ".json"))
+
+        # Surface a stamp that could not be placed clear of drawing content.
+        placement = getattr(write_annotated_pdf, "last_placement", None)
+        if placement is not None and getattr(placement, "fallback", False):
+            warn = (f"{Path(out_pdf).name}: stamp could not be placed clear of "
+                    f"existing content (residual={getattr(placement, 'verify_residual', '?')} "
+                    f"dark px) — CHECK STAMP PLACEMENT BY HAND.")
+            placement_warnings.append(warn)
+            typer.echo(f"  !! {warn}")
+
         status = report.document_status.value
         typer.echo(f"[{status}] {Path(pdf).name} -> {Path(out_pdf).name} "
                    f"(B={report.b_count}, review={report.review_count})")
 
-    summary = build_run_summary(reports, rules, ctx)
-    (out_dir / "run_summary.txt").write_text(summary)
+    ran -= set(skipped)
+    summary = build_run_summary(reports, sorted(ran),
+                                [f"{rid} ({why})" for rid, why in sorted(skipped.items())])
+    if placement_warnings:
+        summary += ("\n\nSTAMP PLACEMENT WARNINGS:\n"
+                    + "\n".join(f"  !! {w}" for w in placement_warnings) + "\n")
+
+    # Unique per run so a second invocation cannot silently overwrite the first.
+    from datetime import datetime
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    (out_dir / f"run_summary_{stamp}.txt").write_text(summary)
     typer.echo("\n" + summary)
 
 

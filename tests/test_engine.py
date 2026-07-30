@@ -151,3 +151,23 @@ def test_manual_provider_loads_job_yaml():
     ctx = load_job_context("corpus/job8601.yaml")
     assert ctx.job_number == "8601"
     assert ctx.customer == "CAPE ELECTRIC"
+
+
+def test_fab_prefixed_drawing_number_is_checked_not_silently_passed():
+    """REGRESSION: an anchored 4-digit match skipped FAB drawing numbers like
+    'A-8601-141' entirely and recorded PASS without checking."""
+    s = _clean_sheet()
+    s.title_block["drawing_number"] = _cell("A-8576-141", x=10, y=50)
+    r = evaluate_document([s], _ctx(), RULES)
+    cj = [f for f in r.all_findings if f.rule_id == "CONTAM-JOB"]
+    assert cj, "foreign job in a prefixed drawing number must not pass silently"
+    assert any(f.found == "8576" for f in cj)
+
+
+def test_unreadable_job_field_is_needs_review_not_pass():
+    s = _clean_sheet()
+    s.title_block["drawing_number"] = _cell("SEE SHEET", x=10, y=50)
+    r = evaluate_document([s], _ctx(), RULES)
+    assert not r.is_clean
+    assert any(f.rule_id == "CONTAM-JOB" and f.status is Status.NEEDS_REVIEW
+               for f in r.all_findings)

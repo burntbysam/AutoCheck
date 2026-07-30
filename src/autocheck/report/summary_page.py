@@ -58,10 +58,32 @@ def append_summary_page(doc: "fitz.Document",
     page.draw_line((_MARGIN, y), (width - _MARGIN, y), color=GREY, width=0.75)
     y += 16
 
-    if not findings:
+    # Checks that self-disabled for missing reference data. These are NOT failures,
+    # but the sheet was not fully verified and the page must say so — otherwise a
+    # partial check reads as a complete one.
+    skipped = {}
+    for pr in document_report.page_reports:
+        for o in pr.outcomes:
+            if o.skipped_reason and o.finding is None:
+                skipped[o.rule_id] = o.skipped_reason
+
+    if skipped:
         page.insert_text((_MARGIN, y),
-                         "No findings - every applicable check passed.",
-                         fontname="helv", fontsize=10, color=BLACK)
+                         f"Checks NOT performed ({len(skipped)}) - this sheet was "
+                         f"not fully verified:",
+                         fontname="helv", fontsize=10, color=RED)
+        y += _LINE + 2
+        for rid, why in sorted(skipped.items()):
+            page.insert_text((_MARGIN + 12, y), f"- {rid}: {why}",
+                             fontname="helv", fontsize=8, color=BLACK)
+            y += _LINE
+        y += 8
+
+    if not findings:
+        msg = ("No findings - every check that ran passed."
+               if skipped else
+               "No findings - every applicable check passed.")
+        page.insert_text((_MARGIN, y), msg, fontname="helv", fontsize=10, color=BLACK)
         return page
 
     # Column header row.
@@ -113,8 +135,12 @@ def append_summary_page(doc: "fitz.Document",
         for i, nl in enumerate(note_lines):
             page.insert_text((col_note, y + i * _LINE), nl,
                              fontname="helv", fontsize=8, color=BLACK)
-        y += rowspan * _LINE + 4
-        page.draw_line((_MARGIN, y - 3), (width - _MARGIN, y - 3),
+        # Separator sits just below THIS row's last baseline. (It used to be drawn
+        # at y-3 after y had already advanced, which struck it through the next
+        # row's text.)
+        sep_y = y + (rowspan - 1) * _LINE + 3
+        page.draw_line((_MARGIN, sep_y), (width - _MARGIN, sep_y),
                        color=(0.85, 0.85, 0.85), width=0.4)
+        y += rowspan * _LINE + 4
 
     return page

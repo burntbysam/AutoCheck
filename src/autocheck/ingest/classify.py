@@ -21,12 +21,69 @@ from ..models import TemplateFamily, TextLayer
 # --------------------------------------------------------------------------- #
 # A page with real characters normally has hundreds/thousands of them. The
 # vector-text trap page (corpus 8601-205-I) has ~70 native chars — only the QC
-# stamp — while all the real drawing text is line geometry (1257 drawings). So a
-# low native char count *combined with* a high drawing count means the text we
-# can read is not the real content; treat it as vector_only and force OCR.
+# stamp — while all the real drawing text is line geometry (1257 drawings).
+#
+# An ABSOLUTE char threshold is not enough and was demonstrably unsafe: a hybrid
+# page (TrueType title block exported as real text + SHX body exported as
+# geometry) carries enough native characters to clear any fixed cutoff while its
+# real content is still unreadable geometry. AutoCAD produces that hybrid
+# routinely. So the primary test is the RATIO of native characters to vector
+# objects — how much readable text there is *per unit of drawn content*.
+#
+# Measured on the corpus (chars per drawing object):
+#     8601-205-I  (vector trap) 0.056   <- must be caught
+#     8601-011-CG (native, C)   0.478   <- densest legitimate sheet
+#     8601-131-A5 (native, A)   2.044
+#     8601-141F   (native, fab) 20-33
+# 0.20 sits ~8x below the lowest legitimate sheet and ~4x above the trap page.
+#
+# The ratio alone still leaves a thin margin (a hybrid measured 0.23 against a
+# 0.20 cutoff), so the PRIMARY test is spatial COVERAGE: divide the page into a
+# grid and compare how many cells contain native text against how many contain
+# vector geometry. On a genuinely native sheet the readable text is spread across
+# the drawing wherever the geometry is; on a hybrid the native text is confined to
+# one band while geometry covers the page.
+#
+# Measured coverage (text cells / drawing cells, 6x6 grid):
+#     8601-205-I  (vector trap)      0.06   <- must be caught
+#     hybrid exploit (200+ chars)    0.25   <- must be caught
+#     8601-011-CG (native, C)        1.21   <- lowest legitimate sheet
+#     8601-131-A5 (native, A)        1.33
+#     8601-141F   (native, fab)      3.09
+# 0.60 sits ~2x below the lowest legitimate sheet and ~2.4x above the hybrid.
 _MIN_NATIVE_CHARS = 5          # below this, no meaningful text layer at all
-_VECTOR_TRAP_CHARS = 200       # "very low" native char count
-_VECTOR_TRAP_DRAWINGS = 400    # "high" vector-geometry count
+_VECTOR_TRAP_RATIO = 0.20      # chars-per-drawing below this => text is geometry
+_VECTOR_TRAP_DRAWINGS = 400    # only apply the trap tests to geometry-heavy pages
+_VECTOR_TRAP_COVERAGE = 0.60   # text-cell / drawing-cell coverage below this => trap
+_COVERAGE_GRID = 6             # grid resolution for the coverage test
+
+
+def _text_coverage(page) -> float:
+    """Ratio of grid cells containing native text to cells containing geometry.
+
+    Low values mean the page is covered in drawn content that carries no readable
+    text — i.e. the real content is line geometry (the vector-text trap), even if
+    a title block or stamp elsewhere contributes plenty of characters.
+    """
+    n = _COVERAGE_GRID
+    w, h = page.rect.width, page.rect.height
+    if w <= 0 or h <= 0:
+        return 1.0
+    text_cells: set = set()
+    draw_cells: set = set()
+    try:
+        for x0, y0, *_rest in page.get_text("words"):
+            text_cells.add((int(min(n - 1, (x0 / w) * n)), int(min(n - 1, (y0 / h) * n))))
+        for d in page.get_drawings():
+            r = d.get("rect")
+            if r is None or r.is_empty:
+                continue
+            draw_cells.add((int(min(n - 1, (r.x0 / w) * n)), int(min(n - 1, (r.y0 / h) * n))))
+    except Exception:
+        return 1.0
+    if not draw_cells:
+        return 1.0
+    return len(text_cells) / len(draw_cells)
 
 
 def classify_text_layer(page) -> TextLayer:
@@ -51,8 +108,15 @@ def classify_text_layer(page) -> TextLayer:
             n_draw = len(page.get_drawings())
         except Exception:
             n_draw = 0
-        if n < _VECTOR_TRAP_CHARS and n_draw > _VECTOR_TRAP_DRAWINGS:
-            return TextLayer.VECTOR_ONLY
+        if n_draw > _VECTOR_TRAP_DRAWINGS:
+            # Geometry-heavy page. Two independent trap tests; either one is
+            # enough to refuse to trust the text layer.
+            if (n / n_draw) < _VECTOR_TRAP_RATIO:
+                return TextLayer.VECTOR_ONLY
+            if _text_coverage(page) < _VECTOR_TRAP_COVERAGE:
+                # Native text does not cover the drawn content: hybrid export
+                # (real-text title block + SHX/geometry body). Not readable.
+                return TextLayer.VECTOR_ONLY
         return TextLayer.NATIVE_TEXT
 
     # No usable native text.

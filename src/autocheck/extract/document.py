@@ -79,6 +79,29 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
             if is_bom_sheet:
                 sheet.bom_rows = bom_mod.extract_bom(page, template)
             sheet.extraction_confidence = 1.0
+
+            # SECOND GATE (defense in depth). Classification must not be the only
+            # thing standing between an unreadable sheet and a clean stamp: a
+            # hybrid export (real-text title block + geometry body) can classify
+            # native_text. If we recognized the template but could not actually
+            # read the fields that template is defined by, we did not read the
+            # sheet — say so rather than passing it.
+            identity = [k for k in ("job_number", "drawing_number")
+                        if (c := sheet.title_block.get(k)) and (c.value or "").strip()]
+            if not identity:
+                sheet.extraction_confidence = 0.4
+                notes.append("title block not located on a recognized template "
+                             "- verify manually")
+
+            # The FAB BOM extractor is heuristic: item numbers are alphanumeric so
+            # row_no is never parsed, which makes the BOM item-sequence rule a
+            # no-op on these sheets. Do not report full confidence for a BOM we
+            # cannot actually sequence-check.
+            if template is TemplateFamily.FAB and is_bom_sheet:
+                if not any(r.row_no is not None for r in sheet.bom_rows):
+                    sheet.extraction_confidence = min(sheet.extraction_confidence, 0.5)
+                    notes.append("fab BOM rows not sequence-checkable "
+                                 "(no parsable item numbers) - verify manually")
     else:
         # Vector-only or raster: the vector-text trap. OCR and force review.
         sheet.text_spans = ocr_page(page)

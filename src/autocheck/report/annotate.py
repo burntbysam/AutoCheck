@@ -90,19 +90,36 @@ def annotate_finding(page: "fitz.Page", finding: Finding,
     text_annot.update()
 
 
+# Vertical step between stacked page-level notes, so multiple bbox-less findings
+# do not pile up on one another and render as a single icon (hiding the rest).
+_PAGE_NOTE_STEP = 22.0
+
+
+def _next_page_note_origin(page: "fitz.Page") -> tuple[float, float]:
+    """Stagger successive page-level notes down the left margin."""
+    n = getattr(page, "_autocheck_page_notes", 0)
+    setattr(page, "_autocheck_page_notes", n + 1)
+    x, y = _PAGE_NOTE_ANCHOR
+    y += n * _PAGE_NOTE_STEP
+    # Wrap into a second column rather than running off the page.
+    if y > page.rect.height - 40:
+        x += 26.0
+        y = _PAGE_NOTE_ANCHOR[1] + ((y - _PAGE_NOTE_ANCHOR[1]) % (page.rect.height - 80))
+    return (x, y)
+
+
 def _page_level_note(page: "fitz.Page", body: str, flatten: bool,
                      loud: bool) -> None:
     """A note not tied to a bbox — used for NEEDS_REVIEW sheets with no location."""
     banner = "SHEET NEEDS REVIEW - NOT VERIFIED CLEAN\n" + body if loud else body
+    origin = _next_page_note_origin(page)
     if flatten:
-        note_rect = fitz.Rect(_PAGE_NOTE_ANCHOR[0], _PAGE_NOTE_ANCHOR[1],
-                              _PAGE_NOTE_ANCHOR[0] + 300,
-                              _PAGE_NOTE_ANCHOR[1] + 90)
+        note_rect = fitz.Rect(origin[0], origin[1], origin[0] + 300, origin[1] + 90)
         page.draw_rect(note_rect, color=RED, width=1.0, fill=None)
         page.insert_textbox(note_rect, banner, fontname="helv", fontsize=8,
                             color=RED, align=0)
         return
-    annot = page.add_text_annot(_PAGE_NOTE_ANCHOR, banner, icon="Note")
+    annot = page.add_text_annot(origin, banner, icon="Note")
     annot.set_colors(stroke=RED)
     annot.set_info(title="AutoCheck", content=banner)
     annot.update()
