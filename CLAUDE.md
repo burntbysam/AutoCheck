@@ -246,6 +246,29 @@ giving a build with no external prerequisites at all.
 - Validated by building a real binary on Linux (68 MB, self-test OK end to end
   including OCR on the vector-only sheet) before ever writing the Windows CI.
 
+**Two Windows-ONLY packaging bugs, invisible on Linux, found by the CI self-test
+on its first run (build succeeded, self-test failed with zero output):**
+- **A GUI-subsystem binary has NO stdout.** With `console=False`, `sys.stdout` is
+  `None` and the first `print()` raises, so `--selftest` died having produced not
+  one line. `launcher.py` now calls `AttachConsole(-1)` on Windows to attach to
+  whoever launched it, falls back to a null sink rather than crashing, routes
+  every line through a writer that cannot fail, and ALSO writes the report to
+  `%TEMP%\AutoCheck-selftest.txt` (a windowed build's console output can be lost
+  depending on how it was launched).
+- **PowerShell does not WAIT for a GUI-subsystem executable**, so `$LASTEXITCODE`
+  after `.\AutoCheck.exe --selftest` was meaningless. This one is worse than the
+  crash: a genuinely broken build would have *silently passed* the check in
+  `install-exe.ps1` and `build-exe.ps1` — the self-test would have been
+  decorative. All three callers now use `Start-Process -Wait -PassThru` and read
+  `.ExitCode`, with stdout redirected so the report still prints. Locked by
+  `tests/test_pipeline.py::test_selftest_survives_a_windowed_build_with_no_stdout`.
+- Lesson: a verification step that cannot fail is worse than no verification
+  step. Prove the check itself can go red before trusting it.
+
+**CONFIRMED GREEN on a real windows-latest runner** (run #2): exe built,
+self-tested against known_good AND known_bad, test suite passed, artifact
+`AutoCheck-windows` (~135 MB with Tesseract embedded) uploaded.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`
