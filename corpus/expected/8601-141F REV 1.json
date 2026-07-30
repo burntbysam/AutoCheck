@@ -1,0 +1,11 @@
+{
+  "source": "8601-141F REV 1.pdf",
+  "job": "8601",
+  "document_status": "PASS",
+  "is_clean": true,
+  "b_count": 0,
+  "text_layer": "native_text",
+  "ocr_required": false,
+  "notes": "SEPARATE fabrication template (QR-4.04.16 Rev 4(b)), 6 pages, portrait (612x792). Different form: 'Bill of Material' top-center, columns 'REV / DWG/PART NO / DESCRIPTION', legend 'A = Attached  D = Shipped Direct', 'Page X of 6'. Reference agent output stamped clean (B=0, 'No Issues'). If the fab extractor is not yet reliable, a NEEDS_REVIEW 'unrecognized/low-confidence template' outcome is acceptable here rather than a false PASS or false FAIL.",
+  "expected_findings": []
+}

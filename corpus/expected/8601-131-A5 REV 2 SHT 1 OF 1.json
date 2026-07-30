@@ -1,0 +1,11 @@
+{
+  "source": "8601-131-A5 REV 2 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "document_status": "PASS",
+  "is_clean": true,
+  "b_count": 0,
+  "text_layer": "native_text",
+  "ocr_required": false,
+  "notes": "Main template, A-size rating plate (792x612). Adds EQUIPMENT TAG column to the BOM. Reference agent output stamped clean (B=0, 'No Issues'). BOM items 1-8 sequential. Job prefix 8601 throughout.",
+  "expected_findings": []
+}

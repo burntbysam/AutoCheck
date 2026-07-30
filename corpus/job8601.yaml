@@ -1,0 +1,22 @@
+# Per-job whitelist / JobContext for job 8601 (the manual provider input).
+# This is the external source of truth a drawing is validated against.
+# `autocheck check <pdf> --job corpus/job8601.yaml ...`
+#
+# All fields optional. Extrinsic rules self-disable to NEEDS_REVIEW when a field
+# they need is absent (never PASS). For v1.0 this file is filled in by hand.
+
+job_number: "8601"
+customer: "CAPE ELECTRIC"
+project_name: "FRANKLIN FARMS 2"
+customer_po: "S203726167"
+current_revision: null            # not asserting a specific current rev yet
+
+# Regex a valid drawing number must match. If omitted, the engine derives a
+# default from job_number: ^<job>-\d{3}-?[A-Z0-9]{1,3}$
+# Pattern form (user): [JOB#]-XXX-Y[Y[Y]]  e.g. 8601-131-A5, 8601-011-CG, 8601-205-I, 8601-141F
+drawing_number_pattern: '^8601-\d{3}-?[A-Z0-9]{1,3}$'
+
+# Discrete job numbers legitimately appearing on 8601 sheets (whitelist context).
+discrete_job_numbers: []
+
+# expected_bom: reserved for extrinsic BOM reconciliation (not used in v1.0).

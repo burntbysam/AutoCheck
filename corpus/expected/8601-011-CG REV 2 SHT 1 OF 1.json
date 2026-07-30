@@ -1,0 +1,11 @@
+{
+  "source": "8601-011-CG REV 2 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "document_status": "PASS",
+  "is_clean": true,
+  "b_count": 0,
+  "text_layer": "native_text",
+  "ocr_required": false,
+  "notes": "Main nVent/Calvert template, C-size (1584x1224). Reference agent output stamped clean (B=0, 'No Issues'). BOM header '# / A/S/M / QTY. / U/M / DESCRIPTION / DWG. or PART No.'; items 1-19 populated, remainder blank template rows. Job prefix 8601 throughout.",
+  "expected_findings": []
+}
