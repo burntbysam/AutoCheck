@@ -72,3 +72,36 @@ def test_launcher_selftest_verifies_the_build():
 
     assert "RESULT: OK" in out, out
     assert r.returncode == 0
+
+
+def test_selftest_survives_a_windowed_build_with_no_stdout(tmp_path):
+    """REGRESSION: the packaged app is a GUI-subsystem binary, so sys.stdout is
+    None. The first print() in the self-test raised, and it exited non-zero
+    having produced no output at all — CI saw a failure it could not explain."""
+    import subprocess, sys, textwrap
+    script = tmp_path / "windowed.py"
+    script.write_text(textwrap.dedent("""
+        import sys, runpy
+        sys.argv = ['launcher', '--selftest', 'corpus/known_good',
+                    'corpus/job8601.yaml']
+        sys.stdout = None   # exactly what a windowed exe starts with
+        sys.stderr = None
+        code = 0
+        try:
+            runpy.run_path('installer/launcher.py', run_name='__main__')
+        except SystemExit as e:
+            code = e.code
+        sys.stdout = sys.__stdout__
+        print('SELFTEST_EXIT', code)
+    """))
+    r = subprocess.run([sys.executable, str(script)], capture_output=True,
+                       text=True, timeout=300)
+    # It must complete and report an exit code, not crash on the missing stream.
+    assert "SELFTEST_EXIT" in r.stdout, r.stdout + r.stderr
+    assert "NoneType" not in r.stderr, r.stderr
+
+    # And the report must still reach disk, since console output can be lost.
+    import tempfile, pathlib
+    report = pathlib.Path(tempfile.gettempdir()) / "AutoCheck-selftest.txt"
+    assert report.exists()
+    assert "rules            : 11" in report.read_text()

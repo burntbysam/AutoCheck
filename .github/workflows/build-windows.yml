@@ -57,11 +57,30 @@ jobs:
         # The build is not trusted until it proves it can load its rules and
         # actually check a drawing. A build that silently shipped no rules would
         # report every drawing as clean.
+        #
+        # AutoCheck.exe is a GUI-subsystem binary, so PowerShell does NOT wait
+        # for it and $LASTEXITCODE would be meaningless. Start-Process -Wait is
+        # the only way to run it synchronously and read its real exit code.
         run: |
-          .\dist\AutoCheck.exe --selftest corpus\known_good corpus\job8601.yaml
-          if ($LASTEXITCODE -ne 0) { throw "Self-test failed on known_good" }
-          .\dist\AutoCheck.exe --selftest corpus\known_bad corpus\job8601.yaml
-          if ($LASTEXITCODE -ne 0) { throw "Self-test failed on known_bad" }
+          function Invoke-SelfTest($drawings) {
+            $out = New-TemporaryFile
+            $err = New-TemporaryFile
+            $p = Start-Process -FilePath ".\dist\AutoCheck.exe" `
+                   -ArgumentList "--selftest", $drawings, "corpus\job8601.yaml" `
+                   -Wait -PassThru -NoNewWindow `
+                   -RedirectStandardOutput $out -RedirectStandardError $err
+            Get-Content $out | Write-Host
+            $e = Get-Content $err -Raw
+            if ($e) { Write-Host "STDERR:`n$e" }
+            Remove-Item $out, $err -ErrorAction SilentlyContinue
+            return $p.ExitCode
+          }
+
+          $rc = Invoke-SelfTest "corpus\known_good"
+          if ($rc -ne 0) { throw "Self-test failed on known_good (exit $rc)" }
+          $rc = Invoke-SelfTest "corpus\known_bad"
+          if ($rc -ne 0) { throw "Self-test failed on known_bad (exit $rc)" }
+          Write-Host "Self-test passed on both corpora."
 
       - name: Run the test suite
         run: |

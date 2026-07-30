@@ -94,10 +94,27 @@ if (Get-ChildItem $JobsDir -Filter "*.yaml" -ErrorAction SilentlyContinue) {
 Write-Step "Checking the installed copy"
 # A build that shipped without its rules would report every drawing as clean.
 # Refuse to finish the install rather than leave that on someone's Desktop.
-& $Target --selftest
-if ($LASTEXITCODE -ne 0) {
-    throw ("The installed AutoCheck failed its self-test (exit code $LASTEXITCODE). " +
-           "The build is not usable - do not rely on it. Re-download and try again.")
+#
+# AutoCheck.exe is a GUI-subsystem binary: PowerShell does not wait for it and
+# $LASTEXITCODE would be meaningless, so a broken build would "pass" this check.
+# Start-Process -Wait is the only way to get its real exit code.
+$stOut = New-TemporaryFile
+$proc = Start-Process -FilePath $Target -ArgumentList "--selftest" `
+            -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stOut
+$stText = (Get-Content $stOut -Raw)
+Remove-Item $stOut -ErrorAction SilentlyContinue
+
+if ($proc.ExitCode -ne 0) {
+    if ($stText) { Write-Host $stText }
+    throw ("The installed AutoCheck failed its self-test (exit code " +
+           "$($proc.ExitCode)). The build is not usable - do not rely on it. " +
+           "A copy of the report is in $env:TEMP\AutoCheck-selftest.txt. " +
+           "Re-download and try again.")
+}
+if ($stText -match "OCR engine\s+: NOT AVAILABLE") {
+    Write-Warn2 "OCR is not available in this build."
+    Write-Warn2 "Drawings whose text is drawn as line geometry cannot be read;"
+    Write-Warn2 "those sheets will report NEEDS REVIEW instead of being checked."
 }
 Write-Ok "Self-test passed."
 

@@ -62,16 +62,58 @@ def _wire_rules(bundle: Path) -> None:
         loader.DEFS_DIR = candidate
 
 
+def _ensure_console() -> None:
+    """Give a windowed build somewhere to print.
+
+    A GUI-subsystem executable (``console=False``) starts with NO stdout at all:
+    ``sys.stdout`` is None and the first print() raises. That made --selftest exit
+    non-zero having produced not one line of output. On Windows, attach to the
+    console of whoever launched us (CI, the installer, a command prompt) so the
+    report is actually visible; fall back to a null sink rather than crashing.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
+        except Exception:  # noqa: BLE001
+            pass
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            stream = None
+            for target in (("CONOUT$",) if os.name == "nt" else ()) + (os.devnull,):
+                try:
+                    stream = open(target, "w", buffering=1)
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+            setattr(sys, name, stream)
+
+
 def _selftest() -> int:
     """Prove this build actually works. Used by the installer and by CI.
 
     Checks the things packaging silently breaks: the rule set, the PDF engine,
-    the OCR engine, and the Tk toolkit. Prints a report and returns an exit code.
+    the OCR engine, and the Tk toolkit. Writes a report and returns an exit code.
+    The report also goes to a file, because a windowed build's console output can
+    be lost depending on how it was launched.
     """
+    _ensure_console()
+
+    lines: list[str] = []
+
+    def say(msg: str = "") -> None:
+        lines.append(msg)
+        try:
+            print(msg)
+        except Exception:  # noqa: BLE001 - never let reporting kill the check
+            pass
+
     ok = True
-    print("AutoCheck self-test")
-    print("=" * 46)
-    print(f"frozen           : {getattr(sys, 'frozen', False)}")
+    say("AutoCheck self-test")
+    say("=" * 46)
+    say(f"frozen           : {getattr(sys, 'frozen', False)}")
 
     # Tracked separately from `ok`: the checking engine works (or not)
     # independently of whether a window can be opened.
@@ -80,36 +122,36 @@ def _selftest() -> int:
     try:
         from autocheck.rules.loader import load_rules, DEFS_DIR
         rules = load_rules()
-        print(f"rules            : {len(rules)} loaded from {DEFS_DIR}")
+        say(f"rules            : {len(rules)} loaded from {DEFS_DIR}")
         if not rules:
-            print("  FAIL: no rules — every drawing would report as clean.")
+            say("  FAIL: no rules — every drawing would report as clean.")
             ok = core_ok = False
     except Exception as e:  # noqa: BLE001
-        print(f"  FAIL: rules could not load: {e}")
+        say(f"  FAIL: rules could not load: {e}")
         ok = core_ok = False
 
     try:
         import fitz
-        print(f"PDF engine       : PyMuPDF {getattr(fitz, '__version__', '?')}")
+        say(f"PDF engine       : PyMuPDF {getattr(fitz, '__version__', '?')}")
     except Exception as e:  # noqa: BLE001
-        print(f"  FAIL: PyMuPDF unavailable: {e}")
+        say(f"  FAIL: PyMuPDF unavailable: {e}")
         ok = core_ok = False
 
     try:
         import pytesseract
         ver = pytesseract.get_tesseract_version()
-        print(f"OCR engine       : Tesseract {ver}")
+        say(f"OCR engine       : Tesseract {ver}")
     except Exception as e:  # noqa: BLE001
         # Not fatal, but vector-only drawings cannot be read without it.
-        print(f"OCR engine       : NOT AVAILABLE ({type(e).__name__})")
-        print("  WARNING: drawings whose text is drawn as line geometry cannot")
-        print("  be read. Those sheets will report NEEDS REVIEW, not checked.")
+        say(f"OCR engine       : NOT AVAILABLE ({type(e).__name__})")
+        say("  WARNING: drawings whose text is drawn as line geometry cannot")
+        say("  be read. Those sheets will report NEEDS REVIEW, not checked.")
 
     try:
         import tkinter
-        print(f"window toolkit   : Tk {tkinter.TkVersion}")
+        say(f"window toolkit   : Tk {tkinter.TkVersion}")
     except Exception as e:  # noqa: BLE001
-        print(f"  FAIL: Tkinter unavailable, the window cannot open: {e}")
+        say(f"  FAIL: Tkinter unavailable, the window cannot open: {e}")
         ok = False
 
     # If given a drawing (or folder), run a real end-to-end check. Loading the
@@ -122,30 +164,45 @@ def _selftest() -> int:
         import tempfile
         target = args[0]
         job = args[1] if len(args) > 1 else None
-        print(f"\nend-to-end check : {target}")
+        say(f"\nend-to-end check : {target}")
         try:
             from autocheck.pipeline import run_check
             with tempfile.TemporaryDirectory() as td:
                 res = run_check(target, "ST", job, td)
                 if not res.files:
-                    print("  FAIL: no drawings were found to check.")
+                    say("  FAIL: no drawings were found to check.")
                     ok = False
                 for f in res.files:
                     if f.error:
-                        print(f"  FAIL: {f.source.name}: {f.error}")
+                        say(f"  FAIL: {f.source.name}: {f.error}")
                         ok = False
                     else:
-                        print(f"  {f.label:14} {f.source.name} "
+                        say(f"  {f.label:14} {f.source.name} "
                               f"(errors={f.b_count}, review={f.review_count})")
                         if f.output and not f.output.exists():
-                            print("  FAIL: marked-up copy was not written.")
+                            say("  FAIL: marked-up copy was not written.")
                             ok = False
         except Exception as e:  # noqa: BLE001
-            print(f"  FAIL: {type(e).__name__}: {e}")
+            say(f"  FAIL: {type(e).__name__}: {e}")
             ok = False
 
-    print("=" * 46)
-    print("RESULT: " + ("OK" if ok else "FAILED"))
+    say("=" * 46)
+    say("RESULT: " + ("OK" if ok else "FAILED"))
+
+    # Also leave the report on disk: a windowed build's console output can be
+    # lost depending on how it was launched, and an installer that cannot show
+    # the reason for a failure is not much use.
+    try:
+        import tempfile
+        report = Path(tempfile.gettempdir()) / "AutoCheck-selftest.txt"
+        report.write_text("\n".join(lines), encoding="utf-8")
+        try:
+            print(f"(report written to {report})")
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
     return 0 if ok else 1
 
 

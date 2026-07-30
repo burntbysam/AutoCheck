@@ -61,8 +61,18 @@ try {
     Write-Step "Self-testing the build"
     # Never ship a build that has not proved it can load its rules and check a
     # drawing: one that silently lost its rules would call everything clean.
-    & .\dist\AutoCheck.exe --selftest corpus\known_good corpus\job8601.yaml
-    if ($LASTEXITCODE -ne 0) { throw "The built executable failed its self-test. Do not ship it." }
+    #
+    # The exe is a GUI-subsystem binary, so PowerShell does not wait for it and
+    # $LASTEXITCODE would be meaningless. Start-Process -Wait gives the real code.
+    $o = New-TemporaryFile
+    $p = Start-Process -FilePath ".\dist\AutoCheck.exe" `
+            -ArgumentList "--selftest", "corpus\known_good", "corpus\job8601.yaml" `
+            -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o
+    Get-Content $o | Write-Host
+    Remove-Item $o -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0) {
+        throw "The built executable failed its self-test (exit $($p.ExitCode)). Do not ship it."
+    }
     Write-Ok "Self-test passed."
 } finally {
     Pop-Location
