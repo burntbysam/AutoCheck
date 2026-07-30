@@ -23,6 +23,11 @@ dev = ["pytest>=8"]
 [project.scripts]
 autocheck = "autocheck.cli:app"
 
+# GUI entry point. On Windows this builds autocheck-gui.exe, which launches
+# without a console window — what the desktop shortcut points at.
+[project.gui-scripts]
+autocheck-gui = "autocheck.gui:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

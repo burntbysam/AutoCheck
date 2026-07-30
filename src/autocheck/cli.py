@@ -29,72 +29,45 @@ def check(
     flatten: bool = typer.Option(False, "--flatten", help="Flatten annotations for archival copies."),
 ) -> None:
     """Check drawings and write annotated copies + JSON findings + a run summary."""
-    from .ingest.discover import discover_pdfs
-    from .extract.document import extract_document
-    from .rules.engine import evaluate_document
-    from .rules.loader import load_rules
-    from .reference.context import load_job_context
-    from .report.writer import write_annotated_pdf
-    from .report.run_summary import build_run_summary
+    from .pipeline import run_check
 
-    ctx = load_job_context(job)
-    rules = load_rules()
-    out_dir = Path(out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    pdfs = discover_pdfs(path)
-    if not pdfs:
-        typer.echo(f"No PDFs found at {path}")
+    try:
+        result = run_check(path, initials, job, out, flatten=flatten)
+    except ValueError as e:
+        typer.echo(str(e))
         raise typer.Exit(1)
 
-    reports = []
-    ran: set[str] = set()
-    skipped: dict[str, str] = {}
-    placement_warnings: list[str] = []
+    if not result.files:
+        typer.echo(result.summary or f"No PDFs found at {path}")
+        raise typer.Exit(1)
 
-    for pdf in pdfs:
-        sheets = extract_document(str(pdf))
-        report = evaluate_document(sheets, ctx, rules)
-        reports.append(report)
+    for f in result.files:
+        if f.error:
+            typer.echo(f"[ERROR] {f.source.name}: {f.error}")
+            continue
+        if f.stamp_warning:
+            typer.echo(f"  !! {f.output.name}: {f.stamp_warning}")
+        typer.echo(f"[{f.status.value}] {f.source.name} -> {f.output.name} "
+                   f"(B={f.b_count}, review={f.review_count})")
 
-        # Which rules actually produced a verdict, and which self-disabled for
-        # missing reference data. Derived from real outcomes, not from the rule
-        # list, so the summary can never claim a skipped rule was run.
-        for page in report.page_reports:
-            for o in page.outcomes:
-                if o.skipped_reason and o.finding is None:
-                    skipped[o.rule_id] = o.skipped_reason
-                else:
-                    ran.add(o.rule_id)
+    typer.echo("\n" + result.summary)
 
-        # write_annotated_pdf writes the findings JSON alongside the PDF itself.
-        out_pdf = write_annotated_pdf(str(pdf), report, out_dir, initials, flatten=flatten)
 
-        # Surface a stamp that could not be placed clear of drawing content.
-        placement = getattr(write_annotated_pdf, "last_placement", None)
-        if placement is not None and getattr(placement, "fallback", False):
-            warn = (f"{Path(out_pdf).name}: stamp could not be placed clear of "
-                    f"existing content (residual={getattr(placement, 'verify_residual', '?')} "
-                    f"dark px) — CHECK STAMP PLACEMENT BY HAND.")
-            placement_warnings.append(warn)
-            typer.echo(f"  !! {warn}")
-
-        status = report.document_status.value
-        typer.echo(f"[{status}] {Path(pdf).name} -> {Path(out_pdf).name} "
-                   f"(B={report.b_count}, review={report.review_count})")
-
-    ran -= set(skipped)
-    summary = build_run_summary(reports, sorted(ran),
-                                [f"{rid} ({why})" for rid, why in sorted(skipped.items())])
-    if placement_warnings:
-        summary += ("\n\nSTAMP PLACEMENT WARNINGS:\n"
-                    + "\n".join(f"  !! {w}" for w in placement_warnings) + "\n")
-
-    # Unique per run so a second invocation cannot silently overwrite the first.
-    from datetime import datetime
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    (out_dir / f"run_summary_{stamp}.txt").write_text(summary)
-    typer.echo("\n" + summary)
+@app.command()
+def gui() -> None:
+    """Open the AutoCheck desktop window."""
+    try:
+        from .gui import main as gui_main
+    except ImportError as e:  # tkinter missing from this Python build
+        typer.echo(
+            "The desktop UI needs Tkinter, which is missing from this Python "
+            f"installation ({e}).\n"
+            "On Windows, reinstall Python from python.org with the default "
+            "options (Tkinter is included).\n"
+            "On Linux, install the system package: apt-get install python3-tk"
+        )
+        raise typer.Exit(1)
+    gui_main()
 
 
 @rules_app.command("list")
