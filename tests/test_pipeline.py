@@ -41,3 +41,34 @@ def test_stamp_collision_is_reported(tmp_path):
                        "corpus/job8601.yaml", tmp_path / "out")
     assert len(result.files) == 1
     assert result.files[0].stamp_warning, "stamp collision must be surfaced"
+
+
+def test_launcher_selftest_verifies_the_build():
+    """The packaging entry point must verify a build before it is trusted.
+
+    Runs the same self-test the installer and CI run, from source. If this
+    breaks, the frozen build's only safety check has broken with it.
+    """
+    import subprocess, sys, pathlib
+    launcher = pathlib.Path("installer/launcher.py").resolve()
+    r = subprocess.run([sys.executable, str(launcher), "--selftest",
+                        "corpus/known_good", "corpus/job8601.yaml"],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+
+    # The rule set must actually load — a build without it would call every
+    # drawing clean, which is the failure this self-test exists to catch.
+    assert "rules            : 11" in out, out
+    assert "PDF engine       : PyMuPDF" in out, out
+    # It must have really checked the drawings, not just imported libraries.
+    assert "end-to-end check" in out, out
+    assert "8601-131-A5" in out, out
+
+    if "Tkinter unavailable" in out:
+        # Some Python builds ship without Tk (this dev container is one). The
+        # frozen build bundles it, and the self-test is right to call it fatal
+        # for a windowed app — so only the Tk verdict is skipped here.
+        pytest.skip("this interpreter has no Tkinter; Tk verdict not assertable")
+
+    assert "RESULT: OK" in out, out
+    assert r.returncode == 0

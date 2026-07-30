@@ -1,0 +1,190 @@
+"""Entry point for the packaged (PyInstaller) AutoCheck application.
+
+A frozen app differs from a normal install in two ways that matter here:
+
+  1. Bundled files live in a temporary extraction directory (``sys._MEIPASS``),
+     not next to the source. The rule YAMLs and any embedded Tesseract have to be
+     located there.
+  2. There is no console. An exception during startup would otherwise vanish and
+     the user would see the app simply fail to open, so startup is wrapped and
+     any failure is shown in a dialog.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def _bundle_dir() -> Path | None:
+    """The PyInstaller extraction directory, or None when running from source."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    return None
+
+
+def _wire_tesseract(bundle: Path) -> None:
+    """Point pytesseract at an embedded Tesseract, if this build has one.
+
+    Without this, a bundled OCR engine is present but unused and vector-only
+    drawings still cannot be read.
+    """
+    tess_dir = bundle / "tesseract"
+    exe = tess_dir / ("tesseract.exe" if os.name == "nt" else "tesseract")
+    if not exe.is_file():
+        return
+    try:
+        import pytesseract
+        pytesseract.pytesseract.tesseract_cmd = str(exe)
+    except Exception:  # noqa: BLE001 - OCR is optional; never block startup
+        return
+    tessdata = tess_dir / "tessdata"
+    if tessdata.is_dir():
+        os.environ.setdefault("TESSDATA_PREFIX", str(tessdata))
+    # Make sure the DLLs shipped beside it are findable on Windows.
+    os.environ["PATH"] = str(tess_dir) + os.pathsep + os.environ.get("PATH", "")
+
+
+def _wire_rules(bundle: Path) -> None:
+    """Make sure the rule definitions are found inside the bundle.
+
+    The loader looks next to its own module, which normally resolves correctly
+    inside the extraction directory. This is a belt-and-braces fallback: a build
+    that silently shipped no rules would check nothing and report everything as
+    passing, which is the worst possible failure for this tool.
+    """
+    from autocheck.rules import loader
+    if loader.DEFS_DIR.is_dir() and any(loader.DEFS_DIR.glob("*.yaml")):
+        return
+    candidate = bundle / "autocheck" / "rules" / "defs"
+    if candidate.is_dir():
+        loader.DEFS_DIR = candidate
+
+
+def _selftest() -> int:
+    """Prove this build actually works. Used by the installer and by CI.
+
+    Checks the things packaging silently breaks: the rule set, the PDF engine,
+    the OCR engine, and the Tk toolkit. Prints a report and returns an exit code.
+    """
+    ok = True
+    print("AutoCheck self-test")
+    print("=" * 46)
+    print(f"frozen           : {getattr(sys, 'frozen', False)}")
+
+    # Tracked separately from `ok`: the checking engine works (or not)
+    # independently of whether a window can be opened.
+    core_ok = True
+
+    try:
+        from autocheck.rules.loader import load_rules, DEFS_DIR
+        rules = load_rules()
+        print(f"rules            : {len(rules)} loaded from {DEFS_DIR}")
+        if not rules:
+            print("  FAIL: no rules — every drawing would report as clean.")
+            ok = core_ok = False
+    except Exception as e:  # noqa: BLE001
+        print(f"  FAIL: rules could not load: {e}")
+        ok = core_ok = False
+
+    try:
+        import fitz
+        print(f"PDF engine       : PyMuPDF {getattr(fitz, '__version__', '?')}")
+    except Exception as e:  # noqa: BLE001
+        print(f"  FAIL: PyMuPDF unavailable: {e}")
+        ok = core_ok = False
+
+    try:
+        import pytesseract
+        ver = pytesseract.get_tesseract_version()
+        print(f"OCR engine       : Tesseract {ver}")
+    except Exception as e:  # noqa: BLE001
+        # Not fatal, but vector-only drawings cannot be read without it.
+        print(f"OCR engine       : NOT AVAILABLE ({type(e).__name__})")
+        print("  WARNING: drawings whose text is drawn as line geometry cannot")
+        print("  be read. Those sheets will report NEEDS REVIEW, not checked.")
+
+    try:
+        import tkinter
+        print(f"window toolkit   : Tk {tkinter.TkVersion}")
+    except Exception as e:  # noqa: BLE001
+        print(f"  FAIL: Tkinter unavailable, the window cannot open: {e}")
+        ok = False
+
+    # If given a drawing (or folder), run a real end-to-end check. Loading the
+    # libraries is not the same as proving extraction, rule evaluation and
+    # annotation writing all work inside a frozen build.
+    # Runs on core_ok, not ok: checking drawings does not need a window, so a
+    # missing Tk must not hide whether the engine itself works.
+    args = [a for a in sys.argv[1:] if a != "--selftest"]
+    if core_ok and args:
+        import tempfile
+        target = args[0]
+        job = args[1] if len(args) > 1 else None
+        print(f"\nend-to-end check : {target}")
+        try:
+            from autocheck.pipeline import run_check
+            with tempfile.TemporaryDirectory() as td:
+                res = run_check(target, "ST", job, td)
+                if not res.files:
+                    print("  FAIL: no drawings were found to check.")
+                    ok = False
+                for f in res.files:
+                    if f.error:
+                        print(f"  FAIL: {f.source.name}: {f.error}")
+                        ok = False
+                    else:
+                        print(f"  {f.label:14} {f.source.name} "
+                              f"(errors={f.b_count}, review={f.review_count})")
+                        if f.output and not f.output.exists():
+                            print("  FAIL: marked-up copy was not written.")
+                            ok = False
+        except Exception as e:  # noqa: BLE001
+            print(f"  FAIL: {type(e).__name__}: {e}")
+            ok = False
+
+    print("=" * 46)
+    print("RESULT: " + ("OK" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def main() -> None:
+    bundle = _bundle_dir()
+    if bundle is not None:
+        _wire_tesseract(bundle)
+        _wire_rules(bundle)
+
+    if "--selftest" in sys.argv[1:]:
+        raise SystemExit(_selftest())
+
+    try:
+        # Refuse to start with no rules rather than pass everything as clean.
+        from autocheck.rules.loader import load_rules
+        if not load_rules():
+            raise RuntimeError(
+                "No checking rules were found inside this build. "
+                "AutoCheck would report every drawing as clean, so it will not "
+                "start. Please reinstall."
+            )
+
+        from autocheck.gui import main as gui_main
+        gui_main()
+    except Exception as e:  # noqa: BLE001
+        # No console in a windowed build: show the reason instead of vanishing.
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("AutoCheck could not start",
+                                 f"{type(e).__name__}: {e}")
+            root.destroy()
+        except Exception:  # noqa: BLE001
+            print(f"AutoCheck could not start: {type(e).__name__}: {e}",
+                  file=sys.stderr)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

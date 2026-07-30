@@ -6,20 +6,56 @@ shortcut on your Desktop.
 
 ---
 
-## Windows (normal case)
+## Windows — recommended: the portable build
+
+This is the easy way. `AutoCheck.exe` already contains Python, the PDF engine and
+the OCR engine, so there is **nothing to install**: no Python, no internet, no
+PATH changes, **no Administrator rights**.
+
+1. Get `AutoCheck.exe` (see *Where to get AutoCheck.exe* below).
+2. Put it in a folder with `Install AutoCheck (portable).bat`.
+3. **Double-click `Install AutoCheck (portable).bat`.**
+4. **If Windows shows a blue "Windows protected your PC" box**, click
+   **More info** → **Run anyway**. This is expected for any downloaded file that
+   is not code-signed. (To avoid it: right-click the `.bat`, the `.ps1` and
+   `AutoCheck.exe` → **Properties** → tick **Unblock** → OK, before running.)
+5. Look for the **AutoCheck** icon on your Desktop.
+
+It copies the program to `%LOCALAPPDATA%\AutoCheck`, copies the sample job files
+beside it, **runs a self-test to prove the copy actually works**, and makes the
+shortcut. Takes seconds.
+
+> You can also just double-click `AutoCheck.exe` and run it from anywhere — it is
+> genuinely portable (a USB stick works). The installer only exists to put it in
+> a tidy place and give you a Desktop icon.
+
+### Where to get AutoCheck.exe
+
+* **From CI (recommended):** the GitHub Actions workflow *Build Windows
+  executable* builds and self-tests it on a real Windows machine. Open the latest
+  run and download the `AutoCheck-windows` artifact.
+* **Build it yourself** on a Windows PC with Python installed:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File installer\build-exe.ps1
+  ```
+  It embeds Tesseract automatically if it finds it, self-tests the result, and
+  refuses to finish if the build cannot check a drawing.
+
+---
+
+## Windows — alternative: install from source
+
+Use this only if you cannot get the `.exe`. It needs to install Python and
+Tesseract on the PC, which is where most problems come from.
 
 1. Copy this whole project folder onto the PC.
 2. Open the `installer` folder.
 3. **Double-click `Install AutoCheck.bat`.**
-4. **If Windows shows a blue "Windows protected your PC" box**, click
-   **More info** → **Run anyway**. This is expected: Windows shows it for any
-   script downloaded from the internet that is not code-signed. (You can avoid it
-   entirely by right-clicking `Install AutoCheck.bat` and `install.ps1` →
-   **Properties** → tick **Unblock** → OK, *before* double-clicking.)
+4. Accept the SmartScreen prompt as described above.
 5. Wait. The first install can take a few minutes.
 6. Look for the **AutoCheck** icon on your Desktop.
 
-That is the whole job. The installer will, only if something is missing:
+The installer will, only if something is missing:
 
 | Prerequisite | What the installer does |
 |---|---|

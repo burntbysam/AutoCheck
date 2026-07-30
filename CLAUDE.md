@@ -201,6 +201,51 @@ annotations produced — no FAIL finding with a bbox exists in the corpus) and
 `--flatten`. Do not trust either until a drawing with a locatable text error is
 added.
 
+## UI + packaging (Windows 11 is the only target platform — Sam, confirmed)
+
+**UI = Tkinter, deliberately.** It ships with Python, so the installer never has
+to fetch a UI toolkit, and PyInstaller bundles it cleanly. `src/autocheck/gui.py`.
+Shop-floor rules: plain language (`CLEAN` / `ERRORS FOUND` / `NEEDS REVIEW`, never
+rule ids); NEEDS REVIEW is amber and NEVER green — a sheet we could not read must
+not look approved; the run happens on a worker thread so the window never
+freezes; initials are required before the button enables.
+
+**`pipeline.py` is shared by the CLI and the GUI.** Both call `run_check`. Do not
+add checking logic to either front end — they must not drift apart.
+
+**Why not rewrite in C# (asked 2026-07-30).** The value is the PDF engine, not the
+UI. The vector-trap defense depends on vector-object introspection
+(`get_drawings()`) plus annotation writing plus page rendering — PyMuPDF does all
+three. In .NET: iText7 is AGPL (paid licence for shop use), PdfPig is weaker at
+vector introspection and annotation writing, PDFium has a thin annotation API. A
+rewrite would rebuild the trap detection on a weaker foundation and re-learn every
+lesson in this file. The real Windows pain was the Python prerequisite, and
+PyInstaller solves that without touching the engine.
+
+**Packaging: single self-contained `AutoCheck.exe`** (`installer/AutoCheck.spec`
++ `installer/launcher.py`). Removes Python, winget, PATH edits and Administrator
+from the install entirely. PyInstaller does NOT cross-compile, so the Windows
+build happens on a real Windows runner
+(`.github/workflows/build-windows.yml`) or via `installer/build-exe.ps1`.
+Tesseract is EMBEDDED when `AUTOCHECK_BUNDLE_TESSERACT` points at an install dir,
+giving a build with no external prerequisites at all.
+
+**Packaging gotchas (found by actually building, not by reading docs):**
+- The rule YAMLs are loaded from the package directory at runtime and are NOT
+  picked up by static analysis. They must be listed in `datas` or the frozen app
+  ships with ZERO rules — and a zero-rule build reports every drawing as CLEAN.
+  That is the worst possible failure for this tool, so `launcher.py` refuses to
+  start when `load_rules()` is empty, and `--selftest` asserts the count.
+- Rule primitives are resolved by NAME from YAML, so the modules need explicit
+  `hiddenimports`.
+- `--selftest [path] [job]` verifies a build end to end (rules, PDF engine, OCR,
+  Tk, and a real check). CI, `build-exe.ps1` and `install-exe.ps1` all run it and
+  refuse to ship/finish on failure. The engine verdict is tracked separately from
+  the Tk verdict: checking drawings does not need a window, so a missing Tk must
+  not hide whether the engine works.
+- Validated by building a real binary on Linux (68 MB, self-test OK end to end
+  including OCR on the vector-only sheet) before ever writing the Windows CI.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`
