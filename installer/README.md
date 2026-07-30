@@ -11,8 +11,13 @@ shortcut on your Desktop.
 1. Copy this whole project folder onto the PC.
 2. Open the `installer` folder.
 3. **Double-click `Install AutoCheck.bat`.**
-4. Wait. The first install can take a few minutes.
-5. Look for the **AutoCheck** icon on your Desktop.
+4. **If Windows shows a blue "Windows protected your PC" box**, click
+   **More info** → **Run anyway**. This is expected: Windows shows it for any
+   script downloaded from the internet that is not code-signed. (You can avoid it
+   entirely by right-clicking `Install AutoCheck.bat` and `install.ps1` →
+   **Properties** → tick **Unblock** → OK, *before* double-clicking.)
+5. Wait. The first install can take a few minutes.
+6. Look for the **AutoCheck** icon on your Desktop.
 
 That is the whole job. The installer will, only if something is missing:
 
@@ -24,8 +29,13 @@ That is the whole job. The installer will, only if something is missing:
 | AutoCheck + its libraries | installs into a private folder so nothing else on the PC is touched |
 | Desktop shortcut | creates `AutoCheck.lnk` pointing at the window |
 
-Everything lands in `%LOCALAPPDATA%\AutoCheck`. **Administrator rights are not
-needed** unless Python itself has to be installed.
+Everything lands in `%LOCALAPPDATA%\AutoCheck`.
+
+**About Administrator rights:** AutoCheck itself installs entirely per-user and
+needs none. However, if **Python** or **Tesseract** are missing, installing those
+may prompt for an administrator — Tesseract's normal location is Program Files.
+The installer tries a per-user Tesseract install first to avoid the prompt. If it
+cannot install Tesseract, it warns you and carries on (see below).
 
 ### If it fails
 

@@ -64,6 +64,15 @@ if ($null -eq $py) {
     }
     winget install --id Python.Python.3.12 --source winget `
         --accept-package-agreements --accept-source-agreements --silent
+    $wingetRc = $LASTEXITCODE
+    if ($wingetRc -ne 0) {
+        # Do NOT fall through to "not on PATH yet" — that sends the user down the
+        # wrong path when the install never actually happened.
+        throw ("Installing Python with winget failed (exit code $wingetRc).`n" +
+               "This usually means no network, or company policy blocks winget.`n" +
+               "Install Python manually from https://www.python.org/downloads/ " +
+               "(tick 'Add python.exe to PATH'), then run this installer again.")
+    }
     # PATH in this session will not see it yet; refresh from the registry.
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                 [System.Environment]::GetEnvironmentVariable("Path", "User")
@@ -110,13 +119,29 @@ if (-not $tess) {
 if (-not $tess) {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         Write-Warn2 "Tesseract not found. Installing it with winget..."
+        # Try a per-user install FIRST: the default location is Program Files,
+        # which needs Administrator, and this tool targets non-admin shop
+        # accounts. Fall back to the default scope if the package does not
+        # support user scope.
         winget install --id UB-Mannheim.TesseractOCR --source winget `
-            --accept-package-agreements --accept-source-agreements --silent
+            --scope user --accept-package-agreements --accept-source-agreements --silent
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn2 "Per-user install unavailable; trying the default location (may prompt for Administrator)..."
+            winget install --id UB-Mannheim.TesseractOCR --source winget `
+                --accept-package-agreements --accept-source-agreements --silent
+        }
+        $tessRc = $LASTEXITCODE
         $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                     [System.Environment]::GetEnvironmentVariable("Path", "User")
-        $tessDir = "$env:ProgramFiles\Tesseract-OCR"
-        if (Test-Path "$tessDir\tesseract.exe") { $env:Path += ";$tessDir" }
+        foreach ($d in @("$env:ProgramFiles\Tesseract-OCR",
+                         "${env:ProgramFiles(x86)}\Tesseract-OCR",
+                         "$env:LOCALAPPDATA\Programs\Tesseract-OCR")) {
+            if (Test-Path "$d\tesseract.exe") { $env:Path += ";$d" }
+        }
         $tess = Get-Command tesseract -ErrorAction SilentlyContinue
+        if (-not $tess -and $tessRc -ne 0) {
+            Write-Warn2 "winget could not install Tesseract (exit code $tessRc)."
+        }
     }
 }
 if ($tess) {
@@ -139,9 +164,19 @@ $VenvDir = Join-Path $InstallDir "venv"
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null }
 if (-not (Test-Path $VenvDir)) {
     & $PyExe @PyArgs -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) {
+        throw ("Could not create the AutoCheck environment in $VenvDir " +
+               "(exit code $LASTEXITCODE).`n" +
+               "Antivirus software or a full/restricted disk is the usual cause. " +
+               "Check there is free space and try again.")
+    }
 }
 $VenvPy  = Join-Path $VenvDir "Scripts\python.exe"
 $VenvGui = Join-Path $VenvDir "Scripts\autocheck-gui.exe"
+if (-not (Test-Path $VenvPy)) {
+    throw ("The AutoCheck environment is incomplete - $VenvPy is missing.`n" +
+           "Delete the folder $InstallDir and run this installer again.")
+}
 
 & $VenvPy -m pip install --upgrade pip --quiet
 & $VenvPy -m pip install --upgrade "$RepoRoot" --quiet

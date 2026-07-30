@@ -60,7 +60,7 @@ class AutoCheckApp(ttk.Frame):
     def __init__(self, master: tk.Tk):
         super().__init__(master, padding=14)
         self.master.title(APP_TITLE)
-        self.master.minsize(880, 640)
+        self.master.minsize(1020, 680)
         self.grid(sticky="nsew")
         master.columnconfigure(0, weight=1)
         master.rowconfigure(0, weight=1)
@@ -150,11 +150,11 @@ class AutoCheckApp(ttk.Frame):
         res.rowconfigure(0, weight=1)
         row += 1
 
-        cols = ("result", "drawing", "errors", "review", "output")
+        cols = ("result", "drawing", "errors", "review", "output", "note")
         self.tree = ttk.Treeview(res, columns=cols, show="headings", height=8)
-        for c, txt, w in (("result", "Result", 130), ("drawing", "Drawing", 300),
-                          ("errors", "Errors", 70), ("review", "Needs review", 100),
-                          ("output", "Marked-up copy", 300)):
+        for c, txt, w in (("result", "Result", 115), ("drawing", "Drawing", 235),
+                          ("errors", "Errors", 55), ("review", "Needs review", 95),
+                          ("output", "Marked-up copy", 235), ("note", "Check by hand", 215)):
             self.tree.heading(c, text=txt)
             self.tree.column(c, width=w, anchor="w")
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -286,6 +286,7 @@ class AutoCheckApp(ttk.Frame):
         self.btn_open.configure(state="normal")
         self.progress.configure(value=self.progress["maximum"])
 
+        n_stamp_warnings = 0
         for f in result.files:
             if f.error:
                 tag, res = "fail", "ERROR"
@@ -295,12 +296,23 @@ class AutoCheckApp(ttk.Frame):
                 tag, res = "fail", "ERRORS FOUND"
             else:
                 tag, res = "review", "NEEDS REVIEW"
+            # A stamp that could not be placed clear of drawing content must be
+            # visible in the window, not buried in the summary text: otherwise a
+            # green row can ship with a stamp printed over the drawing.
+            note = ""
+            if f.stamp_warning:
+                note = "STAMP OVERLAPS DRAWING - check by hand"
+                n_stamp_warnings += 1
+                if tag == "clean":
+                    tag = "review"
             self.tree.insert("", "end", tags=(tag,), values=(
                 res, f.source.name,
                 f.b_count if not f.error else "-",
                 f.review_count if not f.error else "-",
                 f.output.name if f.output else (f.error or ""),
+                note,
             ))
+        self._n_stamp_warnings = n_stamp_warnings
 
         n = len(result.files)
         parts = [f"{result.n_clean} clean"]
@@ -312,10 +324,18 @@ class AutoCheckApp(ttk.Frame):
             parts.append(f"{result.n_errors} could not be processed")
         headline = f"Checked {n} drawing{'s' if n != 1 else ''}: " + ", ".join(parts) + "."
 
+        if n_stamp_warnings:
+            headline += (f"  {n_stamp_warnings} stamp(s) could not be placed in "
+                         f"clear space — check those by hand.")
+
         # A batch is only "all clean" when every sheet affirmatively passed.
-        if result.n_failed or result.n_review or result.n_errors:
-            headline += "  Open the marked-up copies to see what to fix."
-            self.lbl_status.configure(foreground=COL_FAIL if result.n_failed else COL_REVIEW)
+        if result.n_failed or result.n_review or result.n_errors or n_stamp_warnings:
+            if not n_stamp_warnings:
+                headline += "  Open the marked-up copies to see what to fix."
+            # Real errors and files we could not process at all are both red; a
+            # sheet we merely could not verify is amber.
+            hard = result.n_failed or result.n_errors
+            self.lbl_status.configure(foreground=COL_FAIL if hard else COL_REVIEW)
         else:
             self.lbl_status.configure(foreground=COL_CLEAN)
         self.var_status.set(headline)
