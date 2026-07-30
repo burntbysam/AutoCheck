@@ -212,16 +212,21 @@ def bom_item_sequence(sheet, ctx, params, doc) -> PrimitiveResult:
     rows = []
     for i, row in enumerate(sheet.bom_rows):
         cells = row.cells
-        has_content = any(
-            (cells.get(c) and (cells[c].value or "").strip())
-            for c in ("description", "part_no", "qty")
-        )
-        if row.row_no is not None and has_content:
+        # A real BOM item has a PART NUMBER. Note/continuation lines that leak into
+        # the description column (e.g. "QUANTITIES SHOWN FOR (1) ASSEMBLY") and empty
+        # pre-numbered template rows have no part_no and must not count as items.
+        part = cells.get("part_no")
+        has_part = bool(part and (part.value or "").strip())
+        if row.row_no is not None and has_part:
             rows.append(row)
 
     if not rows:
         # Nothing to check with confidence; let the engine's extraction gate decide.
         return PrimitiveResult([], 0)
+
+    # Row order from y-clustering can be jumbled (multi-column blank regions), so
+    # sequence is judged on the row_no values, not on emission order.
+    rows.sort(key=lambda r: r.row_no)
 
     findings: list[Finding] = []
     seen: dict[int, int] = {}
@@ -301,12 +306,19 @@ _JOB_IN_CONTEXT = re.compile(r"(?<!\d)(\d{4})[-\s]?(\d{3})(?!\d)")
 
 
 def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
-    """Flag job-shaped tokens whose job code != this job's number (whitelist).
+    """Flag a foreign job on the drawing, whitelist model.
 
-    Required context: job_number. Without it the check self-disables to
-    NEEDS_REVIEW (never PASS). params: message, message_field.
-    Reconciliation: raw_matches = deduped foreign hits; the engine applies
-    suppression (empty in v1.0) so surviving == raw and suppressed == 0.
+    v1.0 = IDENTITY-FIELD check only: the drawing's own identity fields
+    (PROJECT NUMBER, drawing number prefix) must carry this job's number. This is
+    the reliable, false-positive-free interpretation of the user's "whitelist of
+    criteria" and it does NOT scan BOM part numbers or the body — a broad body
+    scan re-flags legitimate cross-job part references (e.g. 8576-302-I) that the
+    now-scrapped 300-series suppression rule used to allow. Body scanning is behind
+    ``scan_body`` (default off) pending the user's decision on suppression.
+
+    Required context: job_number -> else NEEDS_REVIEW (never PASS).
+    params: message, message_field, identity_fields, scan_body, job_family.
+    Reconciliation: raw_matches == emitted (suppression empty in v1.0).
     """
     job = ctx.job_number
     if not job:
@@ -319,9 +331,6 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
         )
 
     findings: list[Finding] = []
-    # One dedup space keyed by (code, location) so a token caught by both the
-    # direct field check and the token scan (same bbox) counts once, while distinct
-    # printed occurrences (different bbox) each count — 205-I: "8600" x3 -> 3.
     seen: set[tuple] = set()
 
     def _pos(cell) -> tuple:
@@ -338,9 +347,8 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
             message=_fmt(msg_template, found=code, expected=job, **fmt),
             bbox=cell.bbox, found=code, expected=job, confidence=cell.confidence))
 
-    # Direct title-block checks (strong signals): standalone job code in a job field
-    # (e.g. PROJECT NUMBER "8600") that the in-context regex would not catch alone.
-    for fld in ("job_number", "drawing_number"):
+    # IDENTITY check: the drawing's own job/project/drawing-number must be this job.
+    for fld in params.get("identity_fields", ["job_number", "drawing_number"]):
         cell = sheet.title_block.get(fld)
         if cell and cell.value:
             v = cell.value.strip()
@@ -350,13 +358,16 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
                 _emit(code, cell, Region.TITLE_BLOCK,
                       params.get("message_field", params["message"]), field=fld)
 
-    # Token scan across all readable text (incl. OCR spans on vector-only sheets).
-    for region, key, cell in iter_text_cells(sheet):
-        for m in _JOB_IN_CONTEXT.finditer(cell.value):
-            code = m.group(1)
-            if code == job:
-                continue
-            _emit(code, cell, region, params["message"], token=m.group(0))
+    # Optional BODY scan (default OFF in v1.0 — see docstring). Constrained to a job
+    # family regex so it cannot match arbitrary part/catalog numbers like 1100182.
+    if params.get("scan_body"):
+        family = re.compile(params.get("job_family", r"(?<!\d)(8[0-9]{3})[-\s]?\d{3}(?!\d)"))
+        for region, key, cell in iter_text_cells(sheet):
+            for m in family.finditer(cell.value):
+                code = m.group(1)
+                if code == job:
+                    continue
+                _emit(code, cell, region, params["message"], token=m.group(0))
 
     return PrimitiveResult(findings, raw_matches=len(findings))
 

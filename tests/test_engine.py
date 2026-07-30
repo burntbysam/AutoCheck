@@ -49,20 +49,62 @@ def test_extrinsic_rules_are_skipped_not_tainting():
     assert r.is_clean
 
 
-def test_contamination_counts_distinct_locations():
+def test_contamination_flags_foreign_identity_fields():
+    # v1.0 contamination is an IDENTITY-FIELD check: the drawing's own job/project
+    # number and drawing number must carry this job's number.
     s = Sheet(
         page_no=0, source_path="b.pdf", sheet_type="I", template=TemplateFamily.MAIN,
         text_layer=TextLayer.NATIVE_TEXT, extraction_confidence=1.0,
-        title_block={"job_number": _cell("8601"), "customer": _cell("X"),
-                     "drawing_number": _cell("8601-205-I"), "scale": _cell("NTS")},
-        text_spans=[TextSpan(text="DETAIL 8600-205", bbox=BBox(x0=5, y0=5, x1=90, y1=15)),
-                    TextSpan(text="SEE 8600-206", bbox=BBox(x0=5, y0=20, x1=90, y1=30)),
-                    TextSpan(text="ALSO 8600-207", bbox=BBox(x0=5, y0=35, x1=90, y1=45))],
+        title_block={"job_number": _cell("8600", x=10, y=10), "customer": _cell("X", x=10, y=30),
+                     "drawing_number": _cell("8600-205-I", x=10, y=50),
+                     "scale": _cell("NTS", x=10, y=70)},
     )
     r = evaluate_document([s], _ctx(), RULES)
     assert r.document_status is Status.FAIL
+    cj = [f for f in r.all_findings if f.rule_id == "CONTAM-JOB"]
+    assert len(cj) == 2                      # job_number + drawing_number
+    assert all(f.found == "8600" for f in cj)
+    # A wrong-job drawing number also fails the drawing-number pattern rule; both
+    # are real, separately-actionable errors.
     assert r.b_count == 3
-    assert all(f.found == "8600" for f in r.all_findings if f.rule_id == "CONTAM-JOB")
+
+
+def test_legitimate_cross_job_part_numbers_not_flagged():
+    # REGRESSION: 141F (known-good) carries legitimate BOM part numbers
+    # 8576-302-I / 8576-307-I and catalog numbers like 1100182. A body scan used to
+    # flag these; the identity-field check must leave them alone.
+    s = _clean_sheet()
+    s.bom_rows = [
+        BomRow(row_no=1, cells={"item": _cell("1"), "part_no": _cell("8576-302-I"),
+               "description": _cell("CAP,TERMINAL,CERAMIC,1100182")},
+               bbox=BBox(x0=0, y0=10, x1=99, y1=18)),
+        BomRow(row_no=2, cells={"item": _cell("2"), "part_no": _cell("8576-307-I"),
+               "description": _cell("BRACKET")}, bbox=BBox(x0=0, y0=20, x1=99, y1=28)),
+    ]
+    s.text_spans = [TextSpan(text="8576-302-I", bbox=BBox(x0=5, y0=10, x1=60, y1=18)),
+                    TextSpan(text="CAP,TERMINAL,CERAMIC,1100182", bbox=BBox(x0=5, y0=20, x1=99, y1=28))]
+    r = evaluate_document([s], _ctx(), RULES)
+    assert not [f for f in r.all_findings if f.rule_id == "CONTAM-JOB"]
+    assert r.is_clean
+
+
+def test_note_rows_do_not_break_item_sequence():
+    # REGRESSION: 011-CG has blank pre-numbered template rows (20..48) and note text
+    # ("QUANTITIES SHOWN FOR (1) ASSEMBLY") landing in the description column. Only
+    # rows with a part number are real items.
+    s = _clean_sheet()
+    s.bom_rows = [
+        BomRow(row_no=1, cells={"item": _cell("1"), "part_no": _cell("A"),
+               "description": _cell("REAL")}, bbox=BBox(x0=0, y0=10, x1=99, y1=18)),
+        BomRow(row_no=2, cells={"item": _cell("2"), "part_no": _cell("B"),
+               "description": _cell("REAL")}, bbox=BBox(x0=0, y0=20, x1=99, y1=28)),
+        BomRow(row_no=29, cells={"item": _cell("29"),
+               "description": _cell("QUANTITIES SHOWN FOR (1) ASSEMBLY")},
+               bbox=BBox(x0=0, y0=30, x1=99, y1=38)),
+        BomRow(row_no=35, cells={"item": _cell("35")}, bbox=BBox(x0=0, y0=40, x1=99, y1=48)),
+    ]
+    r = evaluate_document([s], _ctx(), RULES)
+    assert not [f for f in r.all_findings if f.rule_id == "IC-BOM-ITEM-SEQ"]
 
 
 def test_same_token_not_double_counted_across_detectors():
