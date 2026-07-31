@@ -269,6 +269,22 @@ on its first run (build succeeded, self-test failed with zero output):**
 self-tested against known_good AND known_bad, test suite passed, artifact
 `AutoCheck-windows` (~135 MB with Tesseract embedded) uploaded.
 
+**Delivery = ONE file, needed alone (Sam, confirmed).** The download is the bare
+`AutoCheck.exe` from a GitHub Release (tag `windows-latest-build`, so the link
+`releases/latest/download/AutoCheck.exe` never goes stale). CI artifacts are
+always zipped and need a login, so they are kept only for build history — the
+Release is the deliverable. The release body carries the size + SHA256.
+- **Nothing may sit beside the exe.** In particular the per-job YAML is no longer
+  required: job number / customer / project / P.O. are typed into the window,
+  remembered per user in `%APPDATA%\AutoCheck\settings.json` (`settings.py`), and
+  `pipeline.run_check` accepts a `JobContext` directly as well as a path. Job
+  files still exist for sharing — "Open job file…" / "Save job file…" in the
+  window, and `--job` on the CLI — but are optional everywhere.
+- Settings live in the user profile, never next to the exe: it may run from a USB
+  stick or a read-only folder, and loading/saving them never raises.
+- A blank job number is allowed but warns, and routes the job checks to
+  NEEDS_REVIEW rather than passing them.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`

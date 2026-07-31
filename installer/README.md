@@ -6,40 +6,47 @@ shortcut on your Desktop.
 
 ---
 
-## Windows — recommended: the portable build
+## Windows — just download one file
 
-This is the easy way. `AutoCheck.exe` already contains Python, the PDF engine and
-the OCR engine, so there is **nothing to install**: no Python, no internet, no
-PATH changes, **no Administrator rights**.
+**Download `AutoCheck.exe` and run it. That is the whole thing.**
 
-1. Get `AutoCheck.exe` (see *Where to get AutoCheck.exe* below).
-2. Put it in a folder with `Install AutoCheck (portable).bat`.
-3. **Double-click `Install AutoCheck (portable).bat`.**
-4. **If Windows shows a blue "Windows protected your PC" box**, click
-   **More info** → **Run anyway**. This is expected for any downloaded file that
-   is not code-signed. (To avoid it: right-click the `.bat`, the `.ps1` and
-   `AutoCheck.exe` → **Properties** → tick **Unblock** → OK, before running.)
-5. Look for the **AutoCheck** icon on your Desktop.
+> **https://github.com/burntbysam/AutoCheck/releases** → newest release →
+> `AutoCheck.exe`
 
-It copies the program to `%LOCALAPPDATA%\AutoCheck`, copies the sample job files
-beside it, **runs a self-test to prove the copy actually works**, and makes the
-shortcut. Takes seconds.
+Nothing else is needed beside it. Python, the PDF engine and the OCR engine are
+all *inside* the file. No installation, no internet, no PATH changes, **no
+Administrator rights**, and **no separate job file** — you type the job details
+into the window.
 
-> You can also just double-click `AutoCheck.exe` and run it from anywhere — it is
-> genuinely portable (a USB stick works). The installer only exists to put it in
-> a tidy place and give you a Desktop icon.
+1. Download `AutoCheck.exe` and put it anywhere you like (Desktop, a network
+   folder, a USB stick — it is genuinely portable).
+2. Double-click it.
+3. **If Windows shows a blue "Windows protected your PC" box**, click
+   **More info** → **Run anyway**. This is expected for any downloaded program
+   that is not code-signed. (To stop it asking: right-click `AutoCheck.exe` →
+   **Properties** → tick **Unblock** → OK.)
+4. Fill in your initials and the job number, pick your drawings, press
+   **Check Drawings**.
 
-### Where to get AutoCheck.exe
+To check the file is sound at any time, run `AutoCheck.exe --selftest` — it
+reports its rule count, PDF engine, OCR engine and window toolkit, and checks a
+drawing end to end.
 
-* **From CI (recommended):** the GitHub Actions workflow *Build Windows
-  executable* builds and self-tests it on a real Windows machine. Open the latest
-  run and download the `AutoCheck-windows` artifact.
-* **Build it yourself** on a Windows PC with Python installed:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File installer\build-exe.ps1
-  ```
-  It embeds Tesseract automatically if it finds it, self-tests the result, and
-  refuses to finish if the build cannot check a drawing.
+### Optional: a Desktop shortcut
+
+If you want it installed tidily with a Desktop icon, put `AutoCheck.exe` in a
+folder together with `Install AutoCheck (portable).bat` and double-click that
+instead. It copies the program to `%LOCALAPPDATA%\AutoCheck`, **self-tests the
+installed copy**, and creates the shortcut. Still no admin rights.
+
+### Building it yourself
+
+On a Windows PC with Python installed:
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build-exe.ps1
+```
+It embeds Tesseract automatically if it finds it, self-tests the result, and
+refuses to finish if the build cannot check a drawing.
 
 ---
 
@@ -107,10 +114,10 @@ Double-click the Desktop shortcut. In the window:
 
 1. **Drawings** — pick a PDF, a folder of PDFs, or a ZIP.
 2. **Your initials** — required. These go on the stamp and the output file name.
-3. **Job file** — the small `.yaml` for the job being checked (samples are copied
-   to `jobs\` next to the install). It tells AutoCheck the job number, customer
-   and P.O. to validate against. Without it, job checks report **NEEDS REVIEW**
-   rather than passing.
+3. **This job** — type the **job number** (and customer / project / P.O. if you
+   want them recorded). The job number is what the foreign-job checks compare
+   against; leave it blank and those checks report **NEEDS REVIEW** instead of
+   passing. AutoCheck remembers what you typed for next time.
 4. **Save results to** — defaults to `Desktop\AutoCheck Results`.
 5. Press **Check Drawings**.
 
@@ -124,19 +131,22 @@ Results appear per drawing:
 
 Originals are never modified. Everything is written to the results folder.
 
-### Editing a job file
+### Job files (optional)
 
-A job file is plain text — open it in Notepad:
+You never need one — the job details are typed into the window. But if you want
+to hand the same settings to someone else, or keep one file per job, use
+**Save job file…** in the window. **Open job file…** fills the boxes back in.
+
+A job file is plain text and can also be edited in Notepad:
 
 ```yaml
 job_number: "8601"
 customer: "CAPE ELECTRIC"
 project_name: "FRANKLIN FARMS 2"
 customer_po: "S203726167"
-drawing_number_pattern: '^8601-\d{3}-?[A-Z0-9]{1,3}$'
 ```
 
-Copy it, change the values, save it as `job<number>.yaml` for the next job.
+The command-line version still takes one with `--job job8601.yaml`.
 
 ---
 

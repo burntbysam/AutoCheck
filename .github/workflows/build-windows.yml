@@ -19,6 +19,10 @@ on:
   release:
     types: [published]
 
+# Needed to publish the .exe as a release asset.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -87,25 +91,55 @@ jobs:
           python -m pip install pytest
           python -m pytest -q
 
-      - name: Package the release folder
-        run: |
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          Copy-Item dist\AutoCheck.exe release\
-          Copy-Item "installer\Install AutoCheck (portable).bat" release\ -ErrorAction SilentlyContinue
-          Copy-Item installer\install-exe.ps1 release\ -ErrorAction SilentlyContinue
-          Copy-Item installer\README.md release\
-          New-Item -ItemType Directory -Path release\jobs -Force | Out-Null
-          Copy-Item corpus\job*.yaml release\jobs\ -ErrorAction SilentlyContinue
-
-      - name: Upload AutoCheck.exe
+      # The artifact is a ZIP by definition (GitHub always zips artifacts) and
+      # needs a login to fetch. The Release below is the real deliverable: one
+      # AutoCheck.exe, downloaded directly, nothing else required beside it.
+      - name: Upload build artifact (zipped, for CI history)
         uses: actions/upload-artifact@v4
         with:
           name: AutoCheck-windows
-          path: release/
+          path: dist/AutoCheck.exe
           retention-days: 90
 
-      - name: Attach to release
-        if: github.event_name == 'release'
+      - name: Record the build's size and hash
+        id: meta
+        run: |
+          $f = Get-Item dist\AutoCheck.exe
+          $mb = [math]::Round($f.Length / 1MB, 1)
+          $sha = (Get-FileHash dist\AutoCheck.exe -Algorithm SHA256).Hash
+          "size_mb=$mb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Publish the bare .exe at a stable tag, so the download is always:
+      #   .../releases/latest/download/AutoCheck.exe
+      - name: Publish AutoCheck.exe as a single-file release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: windows-latest-build
+          name: AutoCheck for Windows (latest build)
+          # Marked as a prerelease so it never shadows a real tagged version.
+          prerelease: true
+          # Replace the asset each time so the download link never goes stale.
           files: dist/AutoCheck.exe
+          body: |
+            **AutoCheck for Windows — one file, nothing else needed.**
+
+            Download `AutoCheck.exe` below and run it. There is nothing to
+            install: Python, the PDF engine and the OCR engine are all inside
+            the file. No admin rights, no internet, no separate job file.
+
+            Enter the job number and your initials in the window and press
+            **Check Drawings**.
+
+            - Size: ${{ steps.meta.outputs.size_mb }} MB
+            - SHA256: `${{ steps.meta.outputs.sha256 }}`
+            - Built from commit ${{ github.sha }}
+
+            Windows will show "Windows protected your PC" the first time
+            (the file is not code-signed) — click **More info** → **Run anyway**.
+
+            Verify the build at any time by running:
+            `AutoCheck.exe --selftest`
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

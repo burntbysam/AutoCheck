@@ -105,3 +105,32 @@ def test_selftest_survives_a_windowed_build_with_no_stdout(tmp_path):
     report = pathlib.Path(tempfile.gettempdir()) / "AutoCheck-selftest.txt"
     assert report.exists()
     assert "rules            : 11" in report.read_text()
+
+
+def test_runs_from_a_jobcontext_with_no_file_on_disk(tmp_path):
+    """The shipped product is ONE executable: it must check drawings with no job
+    YAML anywhere, using details typed into the window."""
+    from autocheck.models import JobContext
+    from autocheck.reference.context import default_drawing_number_pattern
+    ctx = JobContext(job_number="8601", customer="CAPE ELECTRIC",
+                     drawing_number_pattern=default_drawing_number_pattern("8601"))
+    result = run_check("corpus/known_good", "SS", ctx, tmp_path / "out")
+    assert len(result.files) == 3
+    # Same verdicts as the job-file path: two clean, one needing review.
+    assert result.n_clean == 2
+    assert result.n_review == 1
+
+
+def test_job_details_round_trip_through_a_file(tmp_path):
+    """Save job file -> open job file must preserve what was typed."""
+    from autocheck.models import JobContext
+    from autocheck.reference.context import save_job_context, load_job_context
+    ctx = JobContext(job_number="8601", customer="CAPE ELECTRIC",
+                     project_name="FRANKLIN FARMS 2", customer_po="S203726167")
+    written = save_job_context(ctx, tmp_path / "job8601")
+    assert written.suffix == ".yaml"
+    back = load_job_context(written)
+    assert back.job_number == "8601"
+    assert back.customer == "CAPE ELECTRIC"
+    assert back.project_name == "FRANKLIN FARMS 2"
+    assert back.customer_po == "S203726167"

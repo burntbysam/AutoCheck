@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .models import DocumentReport, Status
+from .models import DocumentReport, JobContext, Status
 
 
 @dataclass
@@ -66,16 +66,18 @@ class RunResult:
 def run_check(
     path: str | Path,
     initials: str,
-    job: str | Path | None,
+    job: "str | Path | JobContext | None",
     out_dir: str | Path,
     flatten: bool = False,
     progress: Callable[[int, int, str], None] | None = None,
 ) -> RunResult:
     """Discover, extract, evaluate and annotate every PDF under ``path``.
 
-    ``progress(done, total, filename)`` is called before each file so a front end
-    can drive a progress bar. Raises ValueError if initials are missing — there is
-    no default checker, by decision.
+    ``job`` may be a path to a job YAML **or** an already-built ``JobContext``,
+    so a front end can collect the job details itself and never require a file on
+    disk. ``progress(done, total, filename)`` is called before each file so a
+    front end can drive a progress bar. Raises ValueError if initials are missing
+    — there is no default checker, by decision.
     """
     from .ingest.discover import discover_pdfs
     from .extract.document import extract_document
@@ -89,7 +91,7 @@ def run_check(
     if not initials:
         raise ValueError("Checker initials are required — there is no default.")
 
-    ctx = load_job_context(str(job) if job else None)
+    ctx = job if isinstance(job, JobContext) else load_job_context(str(job) if job else None)
     rules = load_rules()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
