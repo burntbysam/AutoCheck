@@ -382,3 +382,77 @@ def test_save_note_and_stamp_warning_are_separate_fields():
                    save_note="\"a.pdf\" was open in another program")
     assert f.save_note and f.stamp_warning is None
     assert f.label == "CLEAN"
+
+
+# --------------------------------------------------------------------------- #
+# Catalog numbers are not job numbers (raised by independent verification)
+# --------------------------------------------------------------------------- #
+class TestCatalogNumbersAreNotJobNumbers:
+    """The bare-token path keys on the job's leading digit, so for job 8601 any
+    8000-8999 token qualifies. Square D / Schneider Class 8501 (relay), 8536
+    (contactor) and 8903 (lighting contactor) are everyday designations on
+    industrial electrical drawings — exactly what CAPE ELECTRIC would print.
+    Context decides: a catalog word before, or a unit after, means it is not a
+    job number.
+    """
+
+    def _codes(self, text, job="8601"):
+        return [c for _k, c, _o in identity_tokens(text, job)]
+
+    @pytest.mark.parametrize("text", [
+        "CLASS 8536 CONTACTOR, 3 POLE",
+        "TYPE 8501 RELAY, 4 POLE, 120V COIL",
+        "CLASS 8903 LIGHTING CONTACTOR 30A",
+        "CAT. 8940 STARTER",
+        "SERIES 8720 DISCONNECT",
+        "NEMA 8500 ENCLOSURE",
+        "MODEL 8811",
+        "8760 HRS/YR OPERATION",
+        "8000 A BUS",
+        "8500 LBS",
+        "SERVICE ENTRANCE 480V, 3PH, 3W, 8000A BUS",
+    ])
+    def test_not_flagged(self, text):
+        assert self._codes(text) == [], text
+
+    @pytest.mark.parametrize("text", [
+        "8600-205-I",
+        "CAL8600N071CG,",
+        "PROJECT NUMBER: 8600",
+        "8600",
+        "DISCRETE JOB NUMBERS: 8600",
+        "JOB 8600",
+    ])
+    def test_real_contamination_still_caught(self, text):
+        assert self._codes(text) == ["8600"], text
+
+    def test_a_catalog_word_never_excludes_a_drawing_number(self):
+        """Strong contexts are unambiguous job positions and are never
+        suppressed, however the line reads."""
+        assert self._codes("CLASS 8600-205-I") == ["8600"]
+        assert self._codes("TYPE CAL8600N071CG") == ["8600"]
+
+
+def test_the_red_box_lands_on_the_number_not_the_start_of_the_line():
+    """Scanning line text (needed for the catalog context) must not cost the
+    tight box: the offset is mapped back to the word carrying the code."""
+    from autocheck.models import BBox, Sheet, TemplateFamily, TextLayer, TextSpan
+    from autocheck.rules.conditions import _identity_scan_units, _OffsetCells
+
+    def span(t, x):
+        return TextSpan(text=t, bbox=BBox(x0=x, y0=100, x1=x + 30, y1=110),
+                        source="ocr", confidence=0.9)
+
+    sheet = Sheet(source_path="x.pdf", page_no=0, sheet_type="I",
+                  template=TemplateFamily.MAIN, text_layer=TextLayer.VECTOR_ONLY,
+                  text_spans=[span("DISCRETE", 100), span("JOB", 140),
+                              span("8600", 180)])
+    units = [u for u in _identity_scan_units(sheet) if isinstance(u[2], _OffsetCells)]
+    assert len(units) == 1
+    _region, text, locator = units[0]
+    assert text == "DISCRETE JOB 8600"
+    hits = [(c, o) for _k, c, o in identity_tokens(text, "8601")]
+    assert hits and hits[0][0] == "8600"
+    cell = locator.at(hits[0][1])
+    assert cell.value == "8600"
+    assert cell.bbox.x0 == 180, "box landed on the wrong word"

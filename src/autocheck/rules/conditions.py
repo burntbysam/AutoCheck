@@ -41,6 +41,12 @@ DEFAULT_PLACEHOLDERS = ["XXXX", "XXX", "XX", "TBD", "TBA", "????", "???", "??", 
 class PrimitiveResult:
     findings: list[Finding] = field(default_factory=list)
     raw_matches: int = 0
+    # How many items the primitive actually inspected. Set it on any check that
+    # iterates over a collection (BOM rows, tokens); leave it None on a check
+    # that reads one named field. ``examined == 0`` with no findings is a
+    # VACUOUS pass and the engine reports it as such instead of counting it as
+    # a rule that ran.
+    examined: int | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -221,8 +227,11 @@ def bom_item_sequence(sheet, ctx, params, doc) -> PrimitiveResult:
             rows.append(row)
 
     if not rows:
-        # Nothing to check with confidence; let the engine's extraction gate decide.
-        return PrimitiveResult([], 0)
+        # Nothing to check. Report examined=0 so this cannot be read as an
+        # affirmative PASS: on FAB sheets every item number is alphanumeric, so
+        # row_no is never set and this branch was silently "passing" six pages
+        # at a time while inspecting nothing.
+        return PrimitiveResult([], 0, examined=0)
 
     # Row order from y-clustering can be jumbled (multi-column blank regions), so
     # sequence is judged on the row_no values, not on emission order.
@@ -231,6 +240,7 @@ def bom_item_sequence(sheet, ctx, params, doc) -> PrimitiveResult:
     findings: list[Finding] = []
     seen: dict[int, int] = {}
     nums = [r.row_no for r in rows]
+    n_examined = len(rows)
 
     # Duplicates
     for r in rows:
@@ -258,7 +268,7 @@ def bom_item_sequence(sheet, ctx, params, doc) -> PrimitiveResult:
             bbox=rows[0].bbox, found=", ".join(map(str, missing)),
             expected="1.." + str(unique_sorted[-1])))
 
-    return PrimitiveResult(findings, raw_matches=len(findings))
+    return PrimitiveResult(findings, raw_matches=len(findings), examined=n_examined)
 
 
 # --------------------------------------------------------------------------- #
@@ -323,6 +333,28 @@ _IDENT_DRAWING_NO = re.compile(r"(?<!\d)(\d{4})(?=-\d{3})")
 _IDENT_CAL_TAG = re.compile(r"CAL(\d{4})(?=[A-Za-z])", re.I)
 _DATE_LIKE = re.compile(r"\d{1,2}/\d{1,2}/\d{2,4}")
 
+# Words that mean "the number after me is a CATALOG number, not a job number".
+# Independent verification raised this against the real customer: Square D /
+# Schneider Class 8501 (relay), 8536 (contactor) and 8903 (lighting contactor)
+# are everyday designations on industrial electrical drawings, and every one of
+# them is a bare 8xxx token — indistinguishable by shape from job 8600 on an
+# 8601 drawing. CAPE ELECTRIC is exactly the customer who would print them.
+# Applies ONLY to the weak bare-token path: a drawing number and a CAL tag are
+# unambiguous job positions and are never excluded.
+_CATALOG_WORDS = ("CLASS", "TYPE", "CAT", "CATALOG", "CATALOGUE", "SERIES",
+                  "MODEL", "FORM", "STYLE", "NEMA", "CAT.", "P/N", "PART No",
+                  "PART NO", "STD", "ANSI", "ASTM", "AWG", "MCM", "HRS")
+_CATALOG_RE = re.compile(
+    r"(?:" + "|".join(re.escape(w) for w in _CATALOG_WORDS) + r")[\s.:#]*$", re.I)
+
+# Units that FOLLOW a number and prove it is a measurement, not a job code
+# ("8760 HRS/YR"). Checked after the token, where a catalog keyword would not be.
+_UNIT_WORDS = ("HRS", "HR", "HOURS", "LBS", "LB", "KG", "FT", "IN", "MM", "CM",
+               "V", "VAC", "VDC", "KV", "A", "AMP", "AMPS", "KVA", "KW", "HP",
+               "RPM", "PSI", "AWG", "MCM", "GPM", "CFM", "SF", "EA", "DEG")
+_UNIT_RE = re.compile(
+    r"^\s*(?:" + "|".join(re.escape(w) for w in _UNIT_WORDS) + r")\b", re.I)
+
 
 def identity_tokens(text: str, job: str):
     """Yield (kind, code, offset) for job-shaped codes in ``text``.
@@ -343,9 +375,77 @@ def identity_tokens(text: str, job: str):
         family = re.compile(rf"(?<!\d){re.escape(job[0])}\d{{{len(job) - 1}}}(?!\d)")
         for m in family.finditer(text):
             # Don't re-report a code already captured in a stronger context.
-            if not any(abs(m.start() - h[2]) <= 4 for h in hits):
-                hits.append(("job number", m.group(0), m.start()))
+            if any(abs(m.start() - h[2]) <= 4 for h in hits):
+                continue
+            # A catalog designation is not a job number. Only the text BEFORE the
+            # token is consulted, and only for this weak path.
+            if _CATALOG_RE.search(text[:m.start()]):
+                continue
+            if _UNIT_RE.match(text[m.end():]):
+                continue
+            hits.append(("job number", m.group(0), m.start()))
     yield from hits
+
+
+def _identity_scan_units(sheet, line_tol: float = 6.0):
+    """Yield (region, text, cell_for_bbox) for the fallback identity scan.
+
+    OCR emits one span per WORD, so scanning span-by-span throws away the very
+    context that tells a job number apart from a catalog number: "CLASS" and
+    "8536" arrive as two separate spans. Spans are therefore regrouped into
+    LINES by their y position and the line text is scanned, while the bbox still
+    comes from the individual word carrying the code — so the red box stays tight
+    on the number, not smeared across the line.
+    """
+    for key, cell in sheet.title_block.items():
+        if cell and cell.value:
+            yield Region.TITLE_BLOCK, cell.value, cell
+    for i, row in enumerate(sheet.bom_rows):
+        for col, cell in row.cells.items():
+            if cell and cell.value:
+                yield Region.BOM, cell.value, cell
+
+    for text, spans, starts in _ocr_lines(sheet, line_tol):
+        yield Region.UNKNOWN, text, _OffsetCells(spans, starts)
+
+
+def _ocr_lines(sheet, line_tol: float):
+    """Group OCR spans into lines. Returns (line_text, spans, start_offsets)."""
+    lines: dict[int, list] = {}
+    for span in sheet.text_spans:
+        if span.text and span.bbox:
+            lines.setdefault(int(span.bbox.y0 / line_tol), []).append(span)
+    out = []
+    for _key, spans in sorted(lines.items()):
+        spans.sort(key=lambda s: s.bbox.x0)
+        starts, pos, parts = [], 0, []
+        for s in spans:
+            starts.append(pos)
+            parts.append(s.text)
+            pos += len(s.text) + 1
+        out.append((" ".join(parts), spans, starts))
+    return out
+
+
+class _OffsetCells:
+    """Resolves a character offset in a joined line back to its own word's box.
+
+    Without this the red box would land on the first word of the line instead of
+    on the number itself.
+    """
+
+    def __init__(self, spans, starts):
+        self._spans = spans
+        self._starts = starts
+
+    def at(self, offset: int) -> Cell:
+        span = self._spans[0]
+        for s, start in zip(self._spans, self._starts):
+            if start <= offset < start + len(s.text):
+                span = s
+                break
+        return Cell(value=span.text, bbox=span.bbox,
+                    confidence=span.confidence, source=span.source)
 
 
 def fab_item_numbers_unique(sheet, ctx, params, doc) -> PrimitiveResult:
@@ -385,7 +485,8 @@ def fab_item_numbers_unique(sheet, ctx, params, doc) -> PrimitiveResult:
                 sheet_type=sheet.sheet_type, region=Region.BOM,
                 message=_fmt(params.get("message_dup", params["message"]), found=val),
                 bbox=row.bbox, found=val))
-    return PrimitiveResult(findings, raw_matches=len(findings))
+    return PrimitiveResult(findings, raw_matches=len(findings),
+                           examined=sum(len(r) for r in seen.values()))
 
 
 def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
@@ -473,10 +574,11 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
     # FALLBACK IDENTITY SCAN: the title block gave us nothing, so the page text is
     # all we have. Vector-only sheets land here, which is the whole point.
     if not identity_was_readable and params.get("scan_identity_when_unreadable", True):
-        for region, key, cell in iter_text_cells(sheet):
-            for kind, code, _off in identity_tokens(cell.value, job):
+        for region, text, locator in _identity_scan_units(sheet):
+            for kind, code, off in identity_tokens(text, job):
                 if code == job:
                     continue
+                cell = locator.at(off) if isinstance(locator, _OffsetCells) else locator
                 _emit(code, cell, region,
                       params.get("message_token", params["message"]), kind=kind)
 

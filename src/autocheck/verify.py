@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .models import DocumentReport, Status
+from .models import DocumentReport, Status, TemplateFamily, TextLayer
 from .reference.context import load_job_context
 from .rules.engine import evaluate_document
 from .rules.loader import load_rules
@@ -33,6 +33,31 @@ class DrawingResult:
     false_positives: list[str] = field(default_factory=list)
     missed: list[str] = field(default_factory=list)
     error: str | None = None
+
+
+def vector_trap_violations(report: DocumentReport) -> list[str]:
+    """Pages that read as PASS despite being unreadable. Must always be empty.
+
+    STRUCTURAL INVARIANT, asserted independently of expected/*.json. Independent
+    verification pointed out that this harness only diffed findings against the
+    expectation files — so it could not have caught a regression that let an
+    unreadable sheet read clean, the single most dangerous failure in the
+    project. An expectation file is data and can itself be wrong; this is
+    derived from the report.
+    """
+    out = [
+        f"page {pr.page_no + 1} is {pr.text_layer.value} but PASSED"
+        for pr in report.page_reports
+        if pr.text_layer is not TextLayer.NATIVE_TEXT
+        and pr.page_status is Status.PASS
+    ]
+    out += [
+        f"page {pr.page_no + 1} template UNKNOWN but PASSED"
+        for pr in report.page_reports
+        if pr.template is TemplateFamily.UNKNOWN
+        and pr.page_status is Status.PASS
+    ]
+    return out
 
 
 def _run_pipeline(pdf_path: Path, ctx) -> DocumentReport:
@@ -103,7 +128,12 @@ def verify_corpus(corpus_dir: str | Path = "corpus", job: str | None = None) -> 
 
         actual_clean = report.is_clean
         actual_b = report.b_count
+
+        trap_violations = vector_trap_violations(report)
+
         ok = (
+            not trap_violations
+            and
             actual_clean == exp.get("is_clean", True)
             and actual_b == exp.get("b_count", 0)
             and not missed
@@ -115,6 +145,8 @@ def verify_corpus(corpus_dir: str | Path = "corpus", job: str | None = None) -> 
             expected_b=exp.get("b_count", 0), actual_b=actual_b,
             recall_hits=hits, recall_total=len(exp_findings),
             false_positives=fps, missed=missed,
+            error=("VECTOR TRAP: " + "; ".join(trap_violations)
+                   if trap_violations else None),
         ))
     return results
 

@@ -111,6 +111,12 @@ def run_check(
     reports: list[DocumentReport] = []
     ran: set[str] = set()
     skipped: dict[str, str] = {}
+    # Rules that PASSED without inspecting anything. Tracked separately because
+    # counting them as "ran" is how a hollow pass hides: IC-BOM-ITEM-SEQ
+    # reported PASS on six FAB pages having examined zero rows, and the summary
+    # listed it under "Rules run".
+    examined_any: set[str] = set()
+    vacuous: set[str] = set()
     placement_warnings: list[str] = []
     save_notes: list[str] = []
 
@@ -126,7 +132,11 @@ def run_check(
                 for o in page.outcomes:
                     if o.skipped_reason and o.finding is None:
                         skipped[o.rule_id] = o.skipped_reason
+                    elif o.examined == 0:
+                        vacuous.add(o.rule_id)
                     else:
+                        if o.examined:
+                            examined_any.add(o.rule_id)
                         ran.add(o.rule_id)
 
             out_pdf = write_annotated_pdf(str(pdf), report, out_dir, initials,
@@ -163,8 +173,16 @@ def run_check(
         progress(len(pdfs), len(pdfs), "")
 
     ran -= set(skipped)
+    # A rule that examined nothing EVERYWHERE it applied never really ran.
+    vacuous_only = sorted((vacuous - examined_any) - set(skipped))
+    ran -= set(vacuous_only)
     summary = build_run_summary(reports, sorted(ran),
                                 [f"{rid} ({why})" for rid, why in sorted(skipped.items())])
+    if vacuous_only:
+        summary += ("\n\nRules that had NOTHING TO EXAMINE on these drawings:\n"
+                    + "\n".join(f"  ~ {rid}" for rid in vacuous_only)
+                    + "\n  (they passed without inspecting anything - do not read"
+                      " them as coverage)\n")
     if placement_warnings:
         summary += ("\n\nSTAMP PLACEMENT WARNINGS:\n"
                     + "\n".join(f"  !! {w}" for w in placement_warnings) + "\n")

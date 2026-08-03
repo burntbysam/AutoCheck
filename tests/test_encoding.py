@@ -126,3 +126,33 @@ def test_the_static_check_can_actually_fail():
     assert not _unencoded_text_io(wrapped)
     assert not _unencoded_text_io('doc = fitz.open("x.pdf")')
     assert not _unencoded_text_io('f = open("x.bin", "rb")')
+
+
+# --------------------------------------------------------------------------- #
+# The SOP catalog must describe the rules that actually ship
+# --------------------------------------------------------------------------- #
+def test_every_shipped_rule_is_documented_as_implemented():
+    """docs/RULES.md is the department SOP — someone decides what AutoCheck
+    covers by reading it. Independent verification found it still marking
+    TB-DWGNO-FORMAT, IC-SHEET-COUNT and IC-BOM-ITEM-SEQ as "planned, not yet
+    implemented" long after they were shipping and producing real findings.
+    A doc that drifts is worse than no doc, so the drift is now a test failure.
+    """
+    from autocheck.rules.loader import load_rules
+
+    doc = Path("docs/RULES.md").read_text(encoding="utf-8")
+    missing, mismarked = [], []
+    for rule in load_rules():
+        if rule.id not in doc:
+            missing.append(rule.id)
+            continue
+        # Find the heading that names this rule and check its status marker.
+        for line in doc.splitlines():
+            if line.startswith("#") and rule.id in line:
+                if "✅" not in line and "🔒" not in line and "🚧" not in line:
+                    mismarked.append(f"{rule.id}: {line.strip()}")
+                break
+    assert not missing, f"shipped but undocumented: {missing}"
+    assert not mismarked, (
+        "documented as not-yet-implemented, but shipping:\n  "
+        + "\n  ".join(mismarked))

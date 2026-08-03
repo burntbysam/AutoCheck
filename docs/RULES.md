@@ -24,11 +24,14 @@ data they need is missing they self-disable to NEEDS_REVIEW, never PASS.
 
 ## Intrinsic — Title block
 
-### ⏳ TB-COMPLETE — Required title-block fields populated
+### ✅ TB-JOB-POPULATED · TB-CUSTOMER-POPULATED · TB-DWGNO-POPULATED · TB-SCALE-POPULATED
 Every required title-block field is filled in — no blanks, no `XXXX`, no leftover
 template placeholders. Exception: `NTS` is a legitimate value under **SCALE**.
-- **FAIL** when a required field is blank or contains a placeholder token.
-- **Region:** title_block.
+(Shipped as one rule per field rather than the single `TB-COMPLETE` originally
+sketched, so the markup can point at the specific field that is wrong.)
+- **FAIL** when the field is blank or contains a placeholder token.
+- **NEEDS_REVIEW** when the field cannot be located at all.
+- **Region:** title_block. **Applies to:** the MAIN template.
 
 ### ⏳ TB-DATE-FORMAT — Date formatting conforms
 Revision-block dates match the shop standard `M/D/YY`.
@@ -36,7 +39,7 @@ Revision-block dates match the shop standard `M/D/YY`.
 ### ⏳ TB-REV-FORMAT — Revision formatting conforms
 Revision value matches the expected revision format.
 
-### ⏳ TB-DWGNO-FORMAT — Drawing-number pattern
+### ✅ TB-DWGNO-FORMAT — Drawing-number pattern
 The drawing number matches `[JOB#]-XXX-Y[Y[Y]]` (numeric job prefix, 3-digit run,
 1–3-char type suffix), e.g. `8601-131-A5`.
 
@@ -44,14 +47,19 @@ The drawing number matches `[JOB#]-XXX-Y[Y[Y]]` (numeric job prefix, 3-digit run
 
 ## Intrinsic — Internal consistency
 
-### ⏳ IC-SHEET-COUNT — "SHEET x OF y" agrees with page count
+### ✅ IC-SHEET-COUNT — "SHEET x OF y" agrees with page count
 The "SHEET x OF y" callout agrees with the actual number of pages.
 
 ### ⏳ IC-SHEET-SEQ — Sheet numbering sequential, no gaps
 Multi-sheet sets are numbered sequentially with no gaps.
 
-### ⏳ IC-BOM-ITEM-SEQ — BOM item numbers sequential and unique
-BOM item numbers are sequential and unique (no duplicates, no out-of-order rows).
+### ✅ IC-BOM-ITEM-SEQ — BOM item numbers sequential and unique
+BOM item numbers are sequential from 1 and unique (no duplicates, no gaps).
+- **Applies to the MAIN template only.** Fabrication sheets number their items
+  alphanumerically (`A.0100`) and are covered by FAB-ITEM-UNIQUE below.
+- If a sheet has no numbered BOM rows this rule reports that it had **nothing to
+  examine**, and the run summary lists it separately from the rules that ran. A
+  check that inspected nothing is not coverage.
 
 ### ⏳ IC-PART-IN-BOM — Detail part numbers appear in the BOM
 Every part number called out on a detail appears in that sheet's BOM.
@@ -63,7 +71,7 @@ The revision block is filled in and consistent with the title block's revision.
 
 ## Intrinsic — Contamination (ported from the v1.3 agent)
 
-### ⏳ CONTAM-JOB — Foreign job/project number on the sheet
+### ✅ CONTAM-JOB — Foreign job/project number on the sheet
 Flags any job-shaped token whose prefix does not match this job's number (from the
 `--job` whitelist). This is the whitelist replacement for the old 8576/8577
 blacklist.

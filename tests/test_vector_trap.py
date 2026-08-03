@@ -81,3 +81,57 @@ def test_real_trap_sheet_never_earns_a_clean_stamp():
     ctx = load_job_context("corpus/job8601.yaml")
     report = evaluate_document(extract_document(TRAP_PDF), ctx, load_rules())
     assert not report.is_clean
+
+
+# --------------------------------------------------------------------------- #
+# The corpus harness must assert the trap itself, not just diff expectations
+# --------------------------------------------------------------------------- #
+class TestHarnessAssertsTheTrapStructurally:
+    """Independent verification found the corpus harness only diffed findings
+    against expected/*.json — so a regression that let an unreadable sheet read
+    clean would have been caught only if the expectation file happened to
+    disagree. The expectation file is data and can itself be wrong.
+    """
+
+    def _report(self, text_layer, template, status):
+        # page_status is derived from FINDINGS, not from outcome statuses, so a
+        # non-PASS page needs a real finding attached.
+        from autocheck.models import (CheckOutcome, DocumentReport, Finding,
+                                      PageReport, Region, Severity, Status,
+                                      TemplateFamily, TextLayer)
+        page = PageReport(page_no=0, sheet_type="I", template=template,
+                          text_layer=text_layer)
+        finding = None
+        if status is not Status.PASS:
+            finding = Finding(rule_id="X", title="t", severity=Severity.WARNING,
+                              status=status, page_no=0, region=Region.UNKNOWN,
+                              sheet_type="I", message="m")
+        page.outcomes.append(
+            CheckOutcome(rule_id="X", page_no=0, status=status, finding=finding))
+        return DocumentReport(source_path="x.pdf", page_reports=[page])
+
+    def test_a_vector_only_page_that_passed_is_a_violation(self):
+        from autocheck.models import Status, TemplateFamily, TextLayer
+        from autocheck.verify import vector_trap_violations
+        r = self._report(TextLayer.VECTOR_ONLY, TemplateFamily.MAIN, Status.PASS)
+        v = vector_trap_violations(r)
+        assert v and "vector_only" in v[0]
+
+    def test_an_unknown_template_that_passed_is_a_violation(self):
+        from autocheck.models import Status, TemplateFamily, TextLayer
+        from autocheck.verify import vector_trap_violations
+        r = self._report(TextLayer.NATIVE_TEXT, TemplateFamily.UNKNOWN, Status.PASS)
+        assert vector_trap_violations(r)
+
+    def test_a_vector_only_page_under_review_is_fine(self):
+        from autocheck.models import Status, TemplateFamily, TextLayer
+        from autocheck.verify import vector_trap_violations
+        r = self._report(TextLayer.VECTOR_ONLY, TemplateFamily.MAIN,
+                         Status.NEEDS_REVIEW)
+        assert vector_trap_violations(r) == []
+
+    def test_a_normal_clean_native_page_is_fine(self):
+        from autocheck.models import Status, TemplateFamily, TextLayer
+        from autocheck.verify import vector_trap_violations
+        r = self._report(TextLayer.NATIVE_TEXT, TemplateFamily.MAIN, Status.PASS)
+        assert vector_trap_violations(r) == []

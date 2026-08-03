@@ -295,6 +295,15 @@ class CheckOutcome(BaseModel):
     status: Status
     finding: Optional[Finding] = None
     skipped_reason: Optional[str] = None  # why a rule self-disabled (extrinsic w/o data)
+    # How many things the rule actually LOOKED AT. 0 means it ran, found nothing
+    # wrong, and examined nothing — a vacuous PASS. None means the primitive does
+    # not count (a single-field check either read the field or reported that it
+    # could not). Independent verification found IC-BOM-ITEM-SEQ reporting an
+    # affirmative PASS on all six FAB pages having inspected zero rows, while the
+    # run summary listed it under "Rules run" — the same hollow-pass failure
+    # CLAUDE.md already records once, moved from the sheet level to the rule
+    # level. A PASS that examined nothing must be visible as such.
+    examined: Optional[int] = None
 
 
 class Reconciliation(BaseModel):

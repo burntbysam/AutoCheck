@@ -48,7 +48,10 @@ FOOT_H = 61.9          # = Box2 height (the taller box)
 # Placement search parameters
 # --------------------------------------------------------------------------- #
 PAD = 10               # clear margin required around the footprint
-EDGE_MARGIN = 15       # keep the window off the page edges
+EDGE_MARGIN = 15       # preferred clearance from the page edges
+EDGE_MARGIN_MIN = 8    # hard floor: below this a printer may clip the stamp.
+                       # Between the two, a clear spot near the edge always beats
+                       # a stamp printed over the drawing.
 STEP = 6               # window slide step, px (= pt at 72 dpi)
 VERIFY_SCALE = 3.0     # dpi multiplier for the collision verify (216 dpi)
 
@@ -243,6 +246,34 @@ def find_placement(page: "fitz.Page") -> StampPlacement:
                                "clearance available on this dense sheet)"])
             if best is None or resid < best[0]:
                 best = (resid, float(x), float(y))
+
+    # --- Pass B2: same search with the edge margin relaxed to its floor.
+    #
+    # EDGE_MARGIN is OUR preference; "place only where it fits without colliding
+    # with existing text or geometry" is Sam's non-negotiable. When the two
+    # conflict, the preference has to give way. Measured on 8601-141F: the page
+    # has 3410 collision-free footprints, and the roomiest sits 13pt from the
+    # edge — two points inside the 15pt margin. The old code rejected every one
+    # of them and stamped through "*CAL8601N141*" instead. Missing a clean spot
+    # by 2pt and printing over the drawing is the wrong trade.
+    if EDGE_MARGIN_MIN < EDGE_MARGIN:
+        bmax_x = W - EDGE_MARGIN_MIN - int(round(FOOT_W))
+        bmax_y = H - EDGE_MARGIN_MIN - int(round(FOOT_H))
+        bxs = list(range(EDGE_MARGIN_MIN, max(EDGE_MARGIN_MIN, bmax_x) + 1, STEP))
+        bys = list(range(EDGE_MARGIN_MIN, max(EDGE_MARGIN_MIN, bmax_y) + 1, STEP))
+        bcand = {c: _candidate_positions(c, bxs, bys, int(round(FOOT_W)),
+                                         int(round(FOOT_H)), mx, my)
+                 for c in _CANDIDATE_ORDER}
+        for cand in _CANDIDATE_ORDER:
+            for (x, y) in bcand[cand]:
+                if hi_footprint_dark(float(x), float(y)) != 0:
+                    continue
+                confirm = _footprint_dark(page, float(x), float(y))
+                if confirm == 0:
+                    return _build_placement(
+                        float(x), float(y), -3, 0, confirm,
+                        notes=["footprint-direct placement near the page edge "
+                               "(no clear spot inside the preferred margin)"])
 
     # --- Pass C: least-collision fallback, residual reported.
     resid, fx, fy = best

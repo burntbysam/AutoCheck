@@ -477,3 +477,71 @@ universal rule.
 known errors have ever been detected. The red-rectangle markup path, listed above
 as "unexercised — do not trust", is now exercised: three real `Square` annotations
 on a real drawing, visually confirmed to land on the right text.
+
+### Independent verification of the production-run fixes (2026-08-03, round 2)
+
+The verifier confirmed the headline claims — corpus 4/4, recall 1/1, 0 false
+positives; all 66 reconciliations balanced; each of the four FAB rules proven to
+go RED by mutating the real 141F PDF (not a fixture) — and then found four things
+worth acting on.
+
+**The hollow pass had MOVED, not died.** `IC-BOM-ITEM-SEQ` still returned an
+affirmative PASS on all six FAB pages having examined ZERO rows (FAB item numbers
+are alphanumeric, so `row_no` is never set and the row filter empties the list),
+and the run summary listed it under **"Rules run (7)"** with "Checks NOT PERFORMED
+(none)". Same failure as the original hollow PASS, relocated from the sheet level
+to the rule level, and my fix set had walked straight past it.
+Fix is structural, not a scoping tweak: `PrimitiveResult.examined` /
+`CheckOutcome.examined` record how much a rule actually LOOKED AT. A PASS that
+examined nothing is now pulled out of "Rules run" into its own summary section,
+"Rules that had NOTHING TO EXAMINE on these drawings ... do not read them as
+coverage". **The general lesson: `skipped_reason` could only see rules the ENGINE
+declined to run. It could not see a rule that ran and inspected nothing. Coverage
+has to be measured, not inferred.**
+
+**A real false-positive class in the new contamination scan.** The bare-token path
+keys on the job number's leading digit, so for job 8601 ANY 8000-8999 token
+qualifies. Square D / Schneider **Class 8501** (relay), **8536** (contactor) and
+**8903** (lighting contactor) are everyday designations on industrial electrical
+drawings — precisely what CAPE ELECTRIC would print. `3003` is safe against job
+8601 only by luck (wrong leading digit); it would fire on a 3xxx job.
+Fix: context. A catalog word BEFORE the token (`CLASS`, `TYPE`, `CAT`, `SERIES`,
+`MODEL`, `NEMA`, ...) or a unit AFTER it (`HRS`, `LBS`, `A`, `AWG`, `MCM`, ...)
+means it is not a job number. This applies ONLY to the weak bare-token path —
+a drawing number and a CAL tag are unambiguous job positions and are never
+suppressed. That required scanning OCR **lines** rather than words, because
+tesseract emits one span per word and "CLASS" and "8536" arrive separately;
+`_OffsetCells` maps the match offset back to the word that carries the code so
+the red box stays tight on the number. 11 catalog/measurement cases excluded,
+all 6 real contamination cases still caught, corpus still 4/4 recall 1/1.
+
+**The stamp missed a clean spot by TWO POINTS and printed over the drawing.**
+`8601-141F` has **3410** collision-free footprints; the roomiest sits 13pt from
+the page edge, and `EDGE_MARGIN` is 15. Every one was rejected and the stamp went
+down through `*CAL8601N141*` with a "check by hand" warning. `EDGE_MARGIN` is OUR
+preference; "place only where it fits without colliding" is Sam's non-negotiable —
+the preference has to yield. Added a relaxed pass down to `EDGE_MARGIN_MIN = 8`
+(a floor, below which a printer may clip) before the least-collision fallback.
+141F now stamps clear in the top-right corner and ships no warning. **The
+long-standing "141F ships with a stamp cutting through *CAL8601N141*" entry is
+resolved.**
+
+**`docs/RULES.md` had gone stale** — still marking TB-DWGNO-FORMAT,
+IC-SHEET-COUNT and IC-BOM-ITEM-SEQ as "planned, not yet implemented" while they
+were shipping and producing findings. Someone decides what AutoCheck covers by
+reading that file. Corrected, and drift is now a TEST: every rule `load_rules()`
+returns must appear in the doc marked implemented.
+
+**The corpus harness could not have caught the trap it exists to guard.** It only
+diffed findings against `expected/*.json`, so an unreadable sheet reading clean
+would surface only if the expectation file happened to disagree — and an
+expectation file is data that can itself be wrong. `verify.vector_trap_violations()`
+now derives the invariant from the report: a non-native-text page, or an UNKNOWN
+template, that reports PASS fails the drawing outright.
+
+**Raised and NOT acted on, deliberately:** the FAB form has a `Customer:` field
+and no rule checks it. It is printed only on the LAST page of a set (confirmed:
+pages 1-5 of 141F contain no "Customer" string at all), so a per-page rule would
+raise five false NEEDS_REVIEW per document — 65 across a job like 8601. Doing it
+properly needs a document-level check, and whether a blank customer on a fab BOM
+is even an error is Sam's call, not mine to invent. **Ask before building.**

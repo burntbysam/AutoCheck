@@ -187,8 +187,11 @@ def evaluate_sheet(sheet, ctx, rules: list[RuleDef], doc: DocContext) -> PageRep
                     )
                 )
             else:
+                # A PASS carries how much the rule actually looked at, so a check
+                # that inspected NOTHING cannot be reported as a check that ran.
                 report.outcomes.append(
-                    CheckOutcome(rule_id=rule.id, page_no=sheet.page_no, status=Status.PASS)
+                    CheckOutcome(rule_id=rule.id, page_no=sheet.page_no,
+                                 status=Status.PASS, examined=result.examined)
                 )
 
     return report

@@ -36,11 +36,38 @@ def test_no_job_file_never_produces_a_clean_pass(tmp_path):
 def test_stamp_collision_is_reported(tmp_path):
     """REGRESSION: a stamp that could not be placed clear of drawing content was
     computed and then discarded, so a sheet could ship with the stamp printed
-    over the drawing and nothing said so. 141F is the known collision case."""
+    over the drawing and nothing said so.
+
+    This used to use 141F as the collision case. 141F no longer collides (the
+    search now relaxes its preferred edge margin rather than stamping through
+    the drawing), so the case is built explicitly: a page with no free space at
+    all. Keeping the guard on a drawing that stopped colliding would have
+    quietly turned it into a test of nothing.
+    """
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.draw_rect(page.rect, color=(0, 0, 0), fill=(0, 0, 0))
+    src = tmp_path / "solid.pdf"
+    doc.save(str(src))
+    doc.close()
+
+    result = run_check(src, "SS", "corpus/job8601.yaml", tmp_path / "out")
+    assert len(result.files) == 1
+    assert result.files[0].stamp_warning, "stamp collision must be surfaced"
+
+
+def test_a_clear_spot_near_the_edge_beats_stamping_over_the_drawing(tmp_path):
+    """8601-141F has 3410 collision-free footprints; the roomiest sits 13pt from
+    the page edge and the preferred margin was 15, so every one was rejected and
+    the stamp went down through "*CAL8601N141*". The margin is a preference;
+    "place only where it fits" is not."""
     result = run_check("corpus/known_good/8601-141F REV 1.pdf", "SS",
                        "corpus/job8601.yaml", tmp_path / "out")
     assert len(result.files) == 1
-    assert result.files[0].stamp_warning, "stamp collision must be surfaced"
+    assert not result.files[0].stamp_warning, (
+        "141F has clear space available - the stamp must not overlap content")
 
 
 def test_launcher_selftest_verifies_the_build():
