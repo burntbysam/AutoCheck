@@ -368,6 +368,32 @@ def finish_update() -> None:
         log_step(f"could not relaunch ({type(e).__name__}: {e})")
 
 
+def stage_beside_current(new_binary: Path, target: Path | None = None) -> Path | None:
+    """Put a downloaded update where the user can install it by hand.
+
+    The swap can fail for reasons AutoCheck cannot fix from inside a locked-down
+    or cloud-synced folder. When it does, the user must not be left with nothing:
+    the verified download is parked next to the current program as
+    ``AutoCheck-new.exe`` so replacing it is a rename, not another download of
+    130 MB. Returns the path, or None if nowhere was writable.
+    """
+    target = Path(target) if target else Path(sys.executable).resolve()
+    candidates = [target.with_name(f"{target.stem}-new{target.suffix}")]
+    desktop = Path.home() / "Desktop"
+    if desktop.is_dir():
+        candidates.append(desktop / f"{target.stem}-new{target.suffix}")
+    candidates.append(Path.home() / f"{target.stem}-new{target.suffix}")
+
+    for dest in candidates:
+        try:
+            shutil.copy2(str(new_binary), str(dest))
+            log_step(f"staged the new version at {dest}")
+            return dest
+        except Exception as e:  # noqa: BLE001 - try the next location
+            log_step(f"could not stage at {dest} ({type(e).__name__}: {e})")
+    return None
+
+
 def cleanup_old_binary(target: Path | None = None) -> None:
     """Delete the ``.old`` file a previous update left behind. Never raises."""
     try:

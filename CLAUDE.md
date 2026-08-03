@@ -720,3 +720,26 @@ The platform check is now `_is_windows()`, a function tests can patch safely.
 him plainly that it tried to install 1.0.0 build 12.955fbe1 and is still running
 10.e105d3b. That is the safety net doing exactly its job: the tool did not claim
 a success it had not achieved.
+
+### A failed swap must hand the user the file, not just an apology (2026-08-03)
+
+Sam, reasonably: *"I can't verify the latest version of AutoCheck if I can't
+obtain it."* Every fix so far has only taken effect in the build AFTER a manual
+download, because **the code that performs an update is the code already
+running, not the code being installed**. That is inherent, but being stranded
+afterwards is not.
+
+`stage_beside_current()`: when the swap fails, the verified download is copied
+next to the current program as `AutoCheck-new.exe` (falling back to the Desktop,
+then the home folder), the window says exactly which file to rename, and the
+folder is opened. Replacing it becomes a rename instead of another 130 MB
+download over a shop connection. The current version keeps working until they do.
+
+**Test hygiene lesson:** the first version of these tests used a literal
+`/nonexistent-root/...` path to simulate an unwritable folder. An earlier test
+in the same file called `mark_pending_update`, which does
+`mkdir(parents=True, exist_ok=True)` — running as root that CREATED
+`/nonexistent-root`, and the staging tests then "passed" by writing to it. Tests
+must not touch anything outside `tmp_path`; an unwritable location is now
+simulated with a FILE (nothing can be created beneath one), which needs no
+privileges and cannot leak.

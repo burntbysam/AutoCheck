@@ -306,8 +306,10 @@ class TestPendingUpdateMarker:
         """Marking must not raise even if the settings folder is unwritable."""
         import autocheck.updater as u
         from autocheck.updater import UpdateInfo, mark_pending_update
+        blocker = tmp_path / "blocker"
+        blocker.write_text("not a directory", encoding="utf-8")
         monkeypatch.setattr(u, "_pending_path",
-                            lambda: Path("/nonexistent-root/x/pending.json"))
+                            lambda: blocker / "sub" / "pending.json")
         mark_pending_update(UpdateInfo(version="1", build_id="2",
                                        sha256="x", url="y"))
 
@@ -346,3 +348,52 @@ class TestRunningLocationAdvice:
                                            sha256="s", url="u"))
         msg = u.check_pending_update()
         assert msg and "OneDrive" in msg
+
+
+class TestStagingFallback:
+    """A failed swap must never leave the user with nothing.
+
+    AutoCheck cannot fix every locked-down or cloud-synced folder from the
+    inside, so when the swap fails the verified download is parked next to the
+    current program: replacing it is then a rename, not another 130 MB
+    download over a shop connection.
+    """
+
+    def test_it_lands_next_to_the_current_program(self, tmp_path):
+        from autocheck.updater import stage_beside_current
+        new = tmp_path / "dl" / "AutoCheck.exe"
+        new.parent.mkdir(parents=True)
+        new.write_bytes(b"MZ new")
+        target = tmp_path / "install" / "AutoCheck.exe"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZ old")
+
+        staged = stage_beside_current(new, target)
+        assert staged == target.with_name("AutoCheck-new.exe")
+        assert staged.read_bytes() == b"MZ new"
+        assert target.read_bytes() == b"MZ old", "current version must be untouched"
+
+    def test_it_falls_back_when_the_program_folder_is_not_writable(self, tmp_path,
+                                                                  monkeypatch):
+        from autocheck.updater import stage_beside_current
+        new = tmp_path / "AutoCheck.exe"
+        new.write_bytes(b"MZ new")
+        home = tmp_path / "home"
+        (home / "Desktop").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+
+        blocked = tmp_path / "blocker"
+        blocked.write_text("not a directory", encoding="utf-8")
+        staged = stage_beside_current(new, blocked / "AutoCheck.exe")
+        assert staged is not None
+        assert staged.parent == home / "Desktop"
+        assert staged.read_bytes() == b"MZ new"
+
+    def test_it_reports_failure_rather_than_pretending(self, tmp_path, monkeypatch):
+        from autocheck.updater import stage_beside_current
+        new = tmp_path / "AutoCheck.exe"
+        new.write_bytes(b"MZ new")
+        blocked = tmp_path / "blocker"
+        blocked.write_text("not a directory", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: blocked / "h"))
+        assert stage_beside_current(new, blocked / "AutoCheck.exe") is None

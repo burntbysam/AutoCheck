@@ -30,7 +30,7 @@ from .pipeline import RunResult, run_check
 from .settings import load_settings, save_settings
 from .updater import (apply_update, check_for_update, check_pending_update,
                       cleanup_old_binary, download_update, finish_update,
-                      mark_pending_update, verify_update)
+                      mark_pending_update, stage_beside_current, verify_update)
 from .version import version_string
 
 APP_TITLE = "AutoCheck — Drawing QC"
@@ -378,7 +378,19 @@ class AutoCheckApp(ttk.Frame):
             # can say so instead of leaving the user on the old version
             # believing they updated.
             mark_pending_update(info)
-            apply_update(new)
+            try:
+                apply_update(new)
+            except Exception as e:  # noqa: BLE001
+                # The swap failed. Do NOT strand the user: the download is
+                # verified and sound, so park it beside the current program
+                # where replacing it is a rename rather than another 130 MB
+                # download.
+                staged = stage_beside_current(new)
+                if staged:
+                    self._queue.put(("update_manual", (staged, str(e))))
+                else:
+                    self._queue.put(("update_failed", str(e)))
+                return
             self._queue.put(("update_done", info))
         except Exception as e:  # noqa: BLE001
             self._queue.put(("update_failed", str(e)))
@@ -469,6 +481,25 @@ class AutoCheckApp(ttk.Frame):
                     self.lbl_update.configure(text="Update did not install — "
                                                    "still on the current version.")
                     messagebox.showwarning("Update not installed", str(payload))
+                elif kind == "update_manual":
+                    staged, why = payload
+                    self._updating = False
+                    self.btn_update.configure(state="normal")
+                    self.lbl_update.configure(
+                        text="Update downloaded — needs to be put in place by hand.")
+                    staged_path = Path(staged)
+                    current_name = staged_path.name.replace("-new", "")
+                    messagebox.showinfo(
+                        "Almost there — one step by hand",
+                        f"The new version was downloaded and checked, but "
+                        f"AutoCheck could not replace its own program file.\n\n"
+                        f"Reason: {why}\n\n"
+                        f"The new version is saved here:\n{staged_path}\n\n"
+                        f"To finish: close AutoCheck, delete "
+                        f"{current_name}, then rename "
+                        f"{staged_path.name} to {current_name}.\n\n"
+                        f"Your current version keeps working until you do.")
+                    _open_folder(staged_path.parent)
                 elif kind == "update_done":
                     self.lbl_update.configure(text="Installing update — restarting…")
                     messagebox.showinfo(
