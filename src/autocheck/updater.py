@@ -45,8 +45,14 @@ from .version import build_id, build_info
 # Where to look when nothing is configured. Public releases only: a private repo
 # cannot be read by an unauthenticated shop PC, and embedding a token in a
 # distributed binary would leak it.
+#
+# NOTE the explicit tag. GitHub's /releases/latest/ deliberately EXCLUDES
+# prereleases and would also drift to any future tagged version, so it is the
+# wrong target for "the current Windows build". The tag is fixed and CI replaces
+# its assets in place.
 DEFAULT_UPDATE_URL = (
-    "https://github.com/burntbysam/AutoCheck/releases/latest/download/latest.json"
+    "https://github.com/burntbysam/AutoCheck/releases/download/"
+    "windows-latest-build/latest.json"
 )
 
 TIMEOUT = 8  # seconds; a slow network must not delay the window

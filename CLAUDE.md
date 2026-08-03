@@ -317,6 +317,28 @@ build that fails its self-test refused; exit-0-but-not-OK refused).
 - CI publishes `latest.json` as a SECOND release asset. Humans still download
   only `AutoCheck.exe`; the manifest exists purely for installed copies.
 
+**CORRECTION to the delivery entry above** (which says the download link is
+`releases/latest/download/AutoCheck.exe` — that was WRONG, left in place per the
+append-only rule). Two problems with `/releases/latest/`:
+1. GitHub deliberately EXCLUDES prereleases from it, and the release was being
+   published with `prerelease: true`, so the link 404'd. Confirmed live:
+   `curl .../releases/latest/download/latest.json` returned "Not Found".
+2. Even without that, `/latest/` drifts to any future tagged version, which is
+   not what "the current Windows build" means.
+Fixed: the release is no longer a prerelease (`make_latest: true`), and every
+link — `DEFAULT_UPDATE_URL`, the README, the manifest's own `url` — uses the
+FIXED tag `releases/download/windows-latest-build/…`. Pinned by
+`tests/test_updater.py::test_default_update_url_does_not_rely_on_releases_latest`.
+
+**Windows CI run #4 failed on a NON-PORTABLE TEST, not a product bug.** The
+updater tests faked a downloaded binary with a `#!/bin/sh` stub; Windows cannot
+execute that and raised `WinError 216`. The product did the right thing — it
+REFUSED the update — but the test asserted the refusal *reason* string. A real
+executable cannot be faked portably, so the self-test verdict logic is now tested
+by simulating the child process (`monkeypatch` on `subprocess.run`), and the
+"cannot run at all" case is tested with an inert file. Lesson: test the decision,
+not the shell.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`

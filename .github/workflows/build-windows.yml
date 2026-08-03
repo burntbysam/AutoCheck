@@ -145,8 +145,11 @@ jobs:
         with:
           tag_name: windows-latest-build
           name: AutoCheck for Windows (latest build)
-          # Marked as a prerelease so it never shadows a real tagged version.
-          prerelease: true
+          # NOT a prerelease: GitHub hides prereleases from /releases/latest/ and
+          # from the repo's headline release, which would make the download link
+          # 404 for anyone following it.
+          prerelease: false
+          make_latest: "true"
           # Replace the assets each time so the download link never goes stale.
           # latest.json is the update manifest installed copies poll; humans only
           # ever need AutoCheck.exe.

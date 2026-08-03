@@ -10,8 +10,10 @@ shortcut on your Desktop.
 
 **Download `AutoCheck.exe` and run it. That is the whole thing.**
 
-> **https://github.com/burntbysam/AutoCheck/releases** → newest release →
-> `AutoCheck.exe`
+> **https://github.com/burntbysam/AutoCheck/releases/download/windows-latest-build/AutoCheck.exe**
+>
+> (or go to **https://github.com/burntbysam/AutoCheck/releases** and pick
+> `AutoCheck.exe` from the newest release)
 
 Nothing else is needed beside it. Python, the PDF engine and the OCR engine are
 all *inside* the file. No installation, no internet, no PATH changes, **no
