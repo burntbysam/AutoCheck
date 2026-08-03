@@ -363,3 +363,22 @@ class TestFabSheets:
         skipped = {o.rule_id for p in report.page_reports for o in p.outcomes
                    if o.skipped_reason and o.finding is not None}
         assert not skipped, f"checks not performed: {skipped}"
+
+
+# --------------------------------------------------------------------------- #
+# A locked-output rename must not be reported as a stamp problem
+# --------------------------------------------------------------------------- #
+def test_save_note_and_stamp_warning_are_separate_fields():
+    """Both are surfaced as a fixed caption per field, so folding the save note
+    into stamp_warning made a renamed file report "STAMP OVERLAPS DRAWING" -
+    telling the designer to inspect a stamp that is perfectly fine."""
+    from pathlib import Path
+
+    from autocheck.models import Status
+    from autocheck.pipeline import FileResult
+
+    f = FileResult(source=Path("a.pdf"), output=Path("a (2).pdf"),
+                   status=Status.PASS, b_count=0, review_count=0,
+                   save_note="\"a.pdf\" was open in another program")
+    assert f.save_note and f.stamp_warning is None
+    assert f.label == "CLEAN"

@@ -481,12 +481,17 @@ class AutoCheckApp(ttk.Frame):
             # A stamp that could not be placed clear of drawing content must be
             # visible in the window, not buried in the summary text: otherwise a
             # green row can ship with a stamp printed over the drawing.
-            note = ""
+            notes = []
             if f.stamp_warning:
-                note = "STAMP OVERLAPS DRAWING - check by hand"
+                notes.append("STAMP OVERLAPS DRAWING - check by hand")
                 n_stamp_warnings += 1
                 if tag == "clean":
                     tag = "review"
+            if f.save_note:
+                # Not a problem with the drawing - the old copy was open, so this
+                # one went to a different file name. Say that, not something else.
+                notes.append("SAVED UNDER A NEW NAME - old copy was open")
+            note = " | ".join(notes)
             self.tree.insert("", "end", tags=(tag,), values=(
                 res, f.source.name,
                 f.b_count if not f.error else "-",

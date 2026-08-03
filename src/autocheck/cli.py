@@ -47,6 +47,8 @@ def check(
             continue
         if f.stamp_warning:
             typer.echo(f"  !! {f.output.name}: {f.stamp_warning}")
+        if f.save_note:
+            typer.echo(f"  !! {f.save_note}")
         typer.echo(f"[{f.status.value}] {f.source.name} -> {f.output.name} "
                    f"(B={f.b_count}, review={f.review_count})")
 

@@ -25,6 +25,12 @@ class FileResult:
     b_count: int
     review_count: int
     stamp_warning: str | None = None
+    # Set when the intended output name was locked (open in a viewer) and the
+    # copy went to "... (2).pdf". Kept SEPARATE from stamp_warning: the two mean
+    # completely different things and the window prints a fixed caption per
+    # field, so folding them together made a renamed file report
+    # "STAMP OVERLAPS DRAWING".
+    save_note: str | None = None
     error: str | None = None
 
     @property
@@ -139,14 +145,13 @@ def run_check(
             # rather than letting the reader think the name is a mistake.
             save_note = getattr(write_annotated_pdf, "last_save_note", None)
             if save_note:
-                warn = f"{warn} | {save_note}" if warn else save_note
                 save_notes.append(save_note)
 
             result.files.append(FileResult(
                 source=Path(pdf), output=Path(out_pdf),
                 status=report.document_status,
                 b_count=report.b_count, review_count=report.review_count,
-                stamp_warning=warn,
+                stamp_warning=warn, save_note=save_note,
             ))
         except Exception as e:  # one bad drawing must not sink the batch
             result.files.append(FileResult(
