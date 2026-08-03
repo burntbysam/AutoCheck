@@ -117,6 +117,12 @@ jobs:
 
       - name: Record the build's size and hash, and write the update manifest
         id: meta
+        env:
+          # Passed as an environment variable, NOT interpolated into the script.
+          # A commit message is arbitrary text: inlining it puts its quotes and
+          # newlines into the PowerShell source (which broke run #5) and would
+          # let any commit message inject script.
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           $f = Get-Item dist\AutoCheck.exe
           $mb = [math]::Round($f.Length / 1MB, 1)
@@ -126,13 +132,17 @@ jobs:
 
           # latest.json is what installed copies poll to discover a new build.
           # It ships as a second release asset; users still download only the exe.
+          $notes = ""
+          if ($env:HEAD_COMMIT_MESSAGE) {
+            $notes = ($env:HEAD_COMMIT_MESSAGE -split "`n")[0].Trim()
+          }
           $manifest = @{
             version  = "${{ steps.stamp.outputs.version }}"
             build_id = "${{ steps.stamp.outputs.build_id }}"
             sha256   = $sha
             size     = $f.Length
             url      = "https://github.com/${{ github.repository }}/releases/download/windows-latest-build/AutoCheck.exe"
-            notes    = "${{ github.event.head_commit.message }}".Split("`n")[0]
+            notes    = $notes
           }
           $manifest | ConvertTo-Json | Set-Content dist\latest.json -Encoding utf8
           Get-Content dist\latest.json
