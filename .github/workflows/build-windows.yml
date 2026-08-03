@@ -54,6 +54,20 @@ jobs:
           python -m pip install .
           python -m pip install pyinstaller
 
+      - name: Stamp the build
+        id: stamp
+        # The build id is what the updater compares. It changes every build, so a
+        # rebuild of the same version is still recognised as newer.
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          $short = "${{ github.sha }}".Substring(0,7)
+          $buildId = "${{ github.run_number }}.$short"
+          $info = @{ version = $version; build_id = $buildId; commit = "${{ github.sha }}" }
+          $info | ConvertTo-Json | Set-Content build_info.json -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_id=$buildId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Get-Content build_info.json
+
       - name: Build AutoCheck.exe
         run: pyinstaller installer/AutoCheck.spec --noconfirm --distpath dist --workpath build
 
@@ -101,14 +115,27 @@ jobs:
           path: dist/AutoCheck.exe
           retention-days: 90
 
-      - name: Record the build's size and hash
+      - name: Record the build's size and hash, and write the update manifest
         id: meta
         run: |
           $f = Get-Item dist\AutoCheck.exe
           $mb = [math]::Round($f.Length / 1MB, 1)
-          $sha = (Get-FileHash dist\AutoCheck.exe -Algorithm SHA256).Hash
+          $sha = (Get-FileHash dist\AutoCheck.exe -Algorithm SHA256).Hash.ToLower()
           "size_mb=$mb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          # latest.json is what installed copies poll to discover a new build.
+          # It ships as a second release asset; users still download only the exe.
+          $manifest = @{
+            version  = "${{ steps.stamp.outputs.version }}"
+            build_id = "${{ steps.stamp.outputs.build_id }}"
+            sha256   = $sha
+            size     = $f.Length
+            url      = "https://github.com/${{ github.repository }}/releases/download/windows-latest-build/AutoCheck.exe"
+            notes    = "${{ github.event.head_commit.message }}".Split("`n")[0]
+          }
+          $manifest | ConvertTo-Json | Set-Content dist\latest.json -Encoding utf8
+          Get-Content dist\latest.json
 
       # Publish the bare .exe at a stable tag, so the download is always:
       #   .../releases/latest/download/AutoCheck.exe
@@ -120,8 +147,12 @@ jobs:
           name: AutoCheck for Windows (latest build)
           # Marked as a prerelease so it never shadows a real tagged version.
           prerelease: true
-          # Replace the asset each time so the download link never goes stale.
-          files: dist/AutoCheck.exe
+          # Replace the assets each time so the download link never goes stale.
+          # latest.json is the update manifest installed copies poll; humans only
+          # ever need AutoCheck.exe.
+          files: |
+            dist/AutoCheck.exe
+            dist/latest.json
           body: |
             **AutoCheck for Windows — one file, nothing else needed.**
 
@@ -132,9 +163,14 @@ jobs:
             Enter the job number and your initials in the window and press
             **Check Drawings**.
 
+            - Version: ${{ steps.stamp.outputs.version }} (build ${{ steps.stamp.outputs.build_id }})
             - Size: ${{ steps.meta.outputs.size_mb }} MB
             - SHA256: `${{ steps.meta.outputs.sha256 }}`
             - Built from commit ${{ github.sha }}
+
+            Installed copies check for a newer build on start and offer a
+            one-click update. An update is only installed after it matches this
+            checksum **and** passes its own self-test.
 
             Windows will show "Windows protected your PC" the first time
             (the file is not code-signed) — click **More info** → **Run anyway**.

@@ -34,6 +34,16 @@ datas = [
     (str(SRC / "autocheck" / "rules" / "defs"), "autocheck/rules/defs"),
 ]
 
+# Build stamp, written by CI (or build-exe.ps1) just before the build. It is what
+# the updater compares against the published manifest, so a build without it
+# simply never auto-updates rather than updating in a loop.
+_build_info = REPO / "build_info.json"
+if _build_info.is_file():
+    datas.append((str(_build_info), "."))
+    print(f"[AutoCheck.spec] Stamping build: {_build_info.read_text()[:120]}")
+else:
+    print("[AutoCheck.spec] No build_info.json — this build will not auto-update.")
+
 # Sample job files, so a fresh install has something to point at.
 _jobs = sorted((REPO / "corpus").glob("job*.yaml"))
 if _jobs:
@@ -92,6 +102,9 @@ hiddenimports = [
     "autocheck.report.findings_json",
     "autocheck.report.run_summary",
     "autocheck.pipeline",
+    "autocheck.settings",
+    "autocheck.updater",
+    "autocheck.version",
 ]
 
 a = Analysis(                                    # noqa: F821

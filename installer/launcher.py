@@ -113,6 +113,11 @@ def _selftest() -> int:
     ok = True
     say("AutoCheck self-test")
     say("=" * 46)
+    try:
+        from autocheck.version import version_string
+        say(f"version          : {version_string()}")
+    except Exception as e:  # noqa: BLE001
+        say(f"version          : unknown ({e})")
     say(f"frozen           : {getattr(sys, 'frozen', False)}")
 
     # Tracked separately from `ok`: the checking engine works (or not)

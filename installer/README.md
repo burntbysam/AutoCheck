@@ -29,8 +29,34 @@ into the window.
    **Check Drawings**.
 
 To check the file is sound at any time, run `AutoCheck.exe --selftest` — it
-reports its rule count, PDF engine, OCR engine and window toolkit, and checks a
-drawing end to end.
+reports its version, rule count, PDF engine, OCR engine and window toolkit, and
+checks a drawing end to end.
+
+### Staying up to date
+
+AutoCheck checks for a newer version when it opens. If one exists, a line appears
+at the top of the window: **"A newer version is available"** with an **Update
+now** button. One click downloads it and restarts.
+
+You are never forced to update, and nothing happens without you clicking. If the
+PC is offline, or cannot reach GitHub, nothing appears at all — no errors, no
+nagging.
+
+**An update is only installed if it proves itself first.** The download must
+match the checksum published with the release, *and* the new file must pass its
+own self-test before it is allowed to replace the working copy. If either check
+fails, the update is discarded and your current version is left untouched. This
+matters: a broken build could otherwise report every drawing as CLEAN.
+
+**Pointing updates at a network share** (no GitHub access needed on the floor):
+put `AutoCheck.exe` and a `latest.json` on a share and set an environment
+variable:
+
+```
+AUTOCHECK_UPDATE_URL=\\server\share\autocheck\latest.json
+```
+
+To turn updates off entirely, set that variable to an empty value.
 
 ### Optional: a Desktop shortcut
 

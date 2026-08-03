@@ -13,3 +13,4 @@ corpus/.last_run.json
 build/
 dist/
 *.spec.bak
+build_info.json

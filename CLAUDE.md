@@ -285,6 +285,38 @@ Release is the deliverable. The release body carries the size + SHA256.
 - A blank job number is allowed but warns, and routes the job checks to
   NEEDS_REVIEW rather than passing them.
 
+## Updating (`updater.py`, `version.py`) — repo went PUBLIC 2026-07-30
+
+**A bad update is far worse than no update.** This tool's whole value is that a
+clean stamp means something, so an auto-update that shipped a build with zero
+rules would report every drawing CLEAN — the worst outcome in the project.
+Therefore a downloaded binary is NEVER swapped in until it BOTH:
+1. matches the SHA256 published in the manifest, and
+2. passes its OWN `--selftest` (exit 0 AND "RESULT: OK" in the output).
+Both gates are pinned by `tests/test_updater.py` (tampered download refused;
+build that fails its self-test refused; exit-0-but-not-OK refused).
+
+- **Check on start, install on click.** The check runs on a background thread and
+  never blocks the window. A QC tool must not replace itself underneath someone
+  mid-run, so the install is one button, and it refuses while a run is going.
+- **Offline is normal, not an error.** No network / no manifest / malformed
+  manifest => silently no update. Never nag a shop PC.
+- **Build id, not version string, is the comparison.** `build_info.json` is
+  written by CI (`<run_number>.<short sha>`) and bundled into the exe, so a
+  rebuild of the same version is still recognised as newer. A build without it
+  (running from source) reports `dev` and never auto-updates.
+- **Update source is configurable**: `AUTOCHECK_UPDATE_URL` env var, or the
+  `update_url` setting, else the public GitHub release `latest.json`. It accepts
+  an https URL **or** a plain path / UNC share
+  (`\\server\share\autocheck\latest.json`) — usually what a shop actually wants.
+  A relative `url` in the manifest resolves next to the manifest.
+- **Windows cannot overwrite a running exe**: `apply_update` writes a detached
+  `.cmd` that waits for the PID to exit, swaps the file, relaunches, deletes
+  itself. A non-writable install dir raises a clear message instead of failing
+  silently.
+- CI publishes `latest.json` as a SECOND release asset. Humans still download
+  only `AutoCheck.exe`; the manifest exists purely for installed copies.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`

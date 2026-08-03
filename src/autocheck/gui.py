@@ -28,6 +28,8 @@ from tkinter import filedialog, messagebox, ttk
 from .models import Status
 from .pipeline import RunResult, run_check
 from .settings import load_settings, save_settings
+from .updater import apply_update, check_for_update, download_update, verify_update
+from .version import version_string
 
 APP_TITLE = "AutoCheck — Drawing QC"
 
@@ -85,11 +87,17 @@ class AutoCheckApp(ttk.Frame):
         self._result: RunResult | None = None
         self._running = False
 
+        self._update_info = None
+        self._updating = False
+
         self._build()
         self.var_initials.trace_add("write", lambda *_: self._refresh_run_button())
         self.var_source.trace_add("write", lambda *_: self._refresh_run_button())
         self._refresh_run_button()
         self.after(120, self._drain_queue)
+        # Look for a newer build in the background. Never blocks the window and
+        # stays silent if there is no network or no update source.
+        threading.Thread(target=self._check_update, daemon=True).start()
 
     # ------------------------------------------------------------------ build
     def _build(self) -> None:
@@ -101,7 +109,25 @@ class AutoCheckApp(ttk.Frame):
         row += 1
         ttk.Label(self, text="Checks AutoCAD drawings for BOM and title-block errors, "
                              "then writes a marked-up copy.",
-                  foreground=COL_MUTED).grid(row=row, column=0, sticky="w", pady=(0, 12))
+                  foreground=COL_MUTED).grid(row=row, column=0, sticky="w", pady=(0, 2))
+        row += 1
+        ttk.Label(self, text=f"Version {version_string()}",
+                  foreground=COL_MUTED).grid(row=row, column=0, sticky="w", pady=(0, 10))
+        row += 1
+
+        # Update banner. Hidden until a newer build is actually found, so a PC
+        # with no network never sees anything.
+        self.update_bar = ttk.Frame(self)
+        self.update_bar.grid(row=row, column=0, sticky="ew")
+        self.update_bar.grid_remove()
+        self.lbl_update = ttk.Label(self.update_bar, text="", foreground=COL_REVIEW,
+                                    font=("Segoe UI", 10, "bold"))
+        self.lbl_update.grid(row=0, column=0, sticky="w")
+        self.btn_update = ttk.Button(self.update_bar, text="Update now",
+                                     command=self._start_update)
+        self.btn_update.grid(row=0, column=1, padx=8)
+        ttk.Button(self.update_bar, text="Not now",
+                   command=lambda: self.update_bar.grid_remove()).grid(row=0, column=2)
         row += 1
 
         # ---- Inputs
@@ -290,6 +316,53 @@ class AutoCheckApp(ttk.Frame):
         if d:
             self.var_out.set(d)
 
+    # ---------------------------------------------------------------- updating
+    def _check_update(self) -> None:
+        """Background: is a newer build published? Silent when not."""
+        try:
+            info = check_for_update()
+        except Exception:  # noqa: BLE001 - never let this surface to the user
+            info = None
+        if info:
+            self._queue.put(("update_available", info))
+
+    def _start_update(self) -> None:
+        if self._updating or not self._update_info:
+            return
+        if self._running:
+            messagebox.showinfo(
+                "Finish the current run first",
+                "AutoCheck is checking drawings right now. Let it finish, then "
+                "update.")
+            return
+        self._updating = True
+        self.btn_update.configure(state="disabled")
+        self.lbl_update.configure(text="Downloading update…")
+        threading.Thread(target=self._update_worker, args=(self._update_info,),
+                         daemon=True).start()
+
+    def _update_worker(self, info) -> None:
+        try:
+            self._queue.put(("update_status", "Downloading update…"))
+            new = download_update(info)
+
+            # The gate that matters: never install a build that cannot prove it
+            # still works. A build that lost its rules would call every drawing
+            # clean, which is the worst failure this tool can have.
+            self._queue.put(("update_status", "Checking the update is sound…"))
+            ok, detail = verify_update(new)
+            if not ok:
+                self._queue.put(("update_failed",
+                                 f"The update was downloaded but rejected: {detail}.\n\n"
+                                 f"Your current version has been left alone."))
+                return
+
+            self._queue.put(("update_status", "Installing…"))
+            apply_update(new)
+            self._queue.put(("update_done", info))
+        except Exception as e:  # noqa: BLE001
+            self._queue.put(("update_failed", str(e)))
+
     # --------------------------------------------------------------- run logic
     def _refresh_run_button(self) -> None:
         ok = bool(self.var_initials.get().strip()) and bool(self.var_source.get().strip())
@@ -363,6 +436,27 @@ class AutoCheckApp(ttk.Frame):
                     self.var_status.set("The run could not be completed.")
                     self.lbl_status.configure(foreground=COL_FAIL)
                     messagebox.showerror("AutoCheck could not finish", str(payload))
+                elif kind == "update_available":
+                    self._update_info = payload
+                    self.lbl_update.configure(
+                        text=f"A newer version is available: {payload.label}")
+                    self.update_bar.grid()
+                elif kind == "update_status":
+                    self.lbl_update.configure(text=str(payload))
+                elif kind == "update_failed":
+                    self._updating = False
+                    self.btn_update.configure(state="normal")
+                    self.lbl_update.configure(text="Update did not install — "
+                                                   "still on the current version.")
+                    messagebox.showwarning("Update not installed", str(payload))
+                elif kind == "update_done":
+                    self.lbl_update.configure(text="Update installed — restarting…")
+                    messagebox.showinfo(
+                        "Update installed",
+                        f"AutoCheck {payload.label} has been installed and checked.\n\n"
+                        "This window will close and the new version will open.")
+                    self.master.destroy()
+                    return
         except queue.Empty:
             pass
         self.after(120, self._drain_queue)
