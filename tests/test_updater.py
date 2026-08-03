@@ -10,6 +10,7 @@ offline is normal and must stay silent.
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -138,3 +139,145 @@ def test_default_update_url_does_not_rely_on_releases_latest():
     assert "/releases/latest/" not in DEFAULT_UPDATE_URL
     assert "windows-latest-build" in DEFAULT_UPDATE_URL
     assert DEFAULT_UPDATE_URL.endswith("latest.json")
+
+
+# --------------------------------------------------------------------------- #
+# The Windows self-replacement (reported broken from a real shop PC)
+# --------------------------------------------------------------------------- #
+class TestWindowsSwapScript:
+    """Sam clicked Update now: it reported success, nothing relaunched, and the
+    old version was still there afterwards. Five defects, pinned here.
+    """
+
+    def _script(self, tmp_path):
+        from autocheck.updater import _windows_swap_script
+        new = tmp_path / "dl" / "AutoCheck.exe"
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_bytes(b"MZ new")
+        target = tmp_path / "install" / "AutoCheck.exe"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"MZ old")
+        path = _windows_swap_script(new, target, 4242)
+        return path.read_text(encoding="utf-8")
+
+    def test_it_renames_the_old_exe_instead_of_overwriting_it(self, tmp_path):
+        """Windows forbids overwriting a held .exe but permits renaming one.
+        Overwriting was the original failure and cannot come back."""
+        s = self._script(tmp_path)
+        assert 'move /y "%TGT%" "%OLD%"' in s, "old program is not moved aside"
+        assert 'move /y "%NEW%" "%TGT%"' in s, "new program is not put in place"
+        assert s.index('move /y "%TGT%" "%OLD%"') < s.index('move /y "%NEW%" "%TGT%"')
+
+    def test_every_move_is_error_checked(self, tmp_path):
+        """The original swallowed all output to nul and checked nothing, so a
+        failed swap still reported success and relaunched the OLD binary."""
+        s = self._script(tmp_path)
+        assert s.count("if errorlevel 1") >= 2
+        assert ":fail" in s
+        assert "UPDATE NOT INSTALLED" in s
+
+    def test_a_failed_swap_rolls_back(self, tmp_path):
+        s = self._script(tmp_path)
+        fail_block = s[s.index('move /y "%NEW%" "%TGT%"'):]
+        assert 'move /y "%OLD%" "%TGT%"' in fail_block, "no rollback path"
+
+    def test_it_writes_a_log(self, tmp_path):
+        """A step that cannot report failure is worse than no step (CLAUDE.md).
+        The original produced no trace at all, which is why the report was
+        'it seems to install and then nothing happens'."""
+        s = self._script(tmp_path)
+        assert "%LOG%" in s
+        assert "AutoCheck update helper" in s
+
+    def test_it_does_not_use_timeout_which_needs_a_console(self, tmp_path):
+        """Launched DETACHED there is no console, so `timeout` fails instantly
+        and the wait loop spins."""
+        s = self._script(tmp_path)
+        assert "timeout /t" not in s
+        assert "ping -n" in s
+
+    def test_the_batch_file_has_exactly_CRLF_line_endings(self, tmp_path):
+        """LOAD-BEARING, and a prime suspect for the original field failure.
+
+        Text-mode writing with the default newline=None translates every "\n"
+        to os.linesep. On Windows that turns the "\r\n" we write into
+        "\r\r\n", cmd reads the label as "wait\r", every goto fails, and the
+        helper dies having done nothing and said nothing. Invisible on Linux
+        (os.linesep is "\n"), which is why it shipped. This assertion is
+        checked on the Windows CI runner, where it would have gone red.
+        """
+        from autocheck.updater import _windows_swap_script
+        new = tmp_path / "AutoCheck.exe"
+        new.write_bytes(b"MZ")
+        target = tmp_path / "install" / "AutoCheck.exe"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"MZ")
+        raw = _windows_swap_script(new, target, 4242).read_bytes()
+        assert raw.count(b"\r\r\n") == 0, "double CR: cmd cannot resolve labels"
+        assert raw.count(b"\n") == raw.count(b"\r\n"), "a bare LF got through"
+        assert raw.count(b"\r\n") > 20
+
+    def test_it_does_not_delete_itself_mid_script(self, tmp_path):
+        """cmd reads a batch file line by line; deleting it before the last line
+        can make the next read fail."""
+        s = self._script(tmp_path)
+        assert 'del "%~f0"' not in s
+
+    def test_the_wait_is_bounded_so_a_stuck_process_cannot_hang_it(self, tmp_path):
+        """os.getpid() is the CHILD process in a PyInstaller onefile build, so
+        waiting on it can never be authoritative. The swap must proceed."""
+        s = self._script(tmp_path)
+        assert "tries" in s and "GEQ" in s
+        assert "continuing anyway" in s
+
+
+class TestPendingUpdateMarker:
+    """The worst part of the report: the app said it had updated and had not."""
+
+    def _isolate(self, tmp_path, monkeypatch):
+        import autocheck.updater as u
+        monkeypatch.setattr(u, "_pending_path",
+                            lambda: tmp_path / "pending_update.json")
+
+    def test_no_marker_means_nothing_to_say(self, tmp_path, monkeypatch):
+        from autocheck.updater import check_pending_update
+        self._isolate(tmp_path, monkeypatch)
+        assert check_pending_update() is None
+
+    def test_a_build_that_did_not_take_is_reported(self, tmp_path, monkeypatch):
+        from autocheck.updater import (UpdateInfo, check_pending_update,
+                                       mark_pending_update)
+        self._isolate(tmp_path, monkeypatch)
+        mark_pending_update(UpdateInfo(version="9.9.9", build_id="999.deadbee",
+                                       sha256="x", url="y"))
+        msg = check_pending_update()
+        assert msg and "did not take effect" in msg
+        assert "999.deadbee" in msg
+        assert "unchanged and safe to use" in msg
+
+    def test_the_message_appears_once_and_never_nags(self, tmp_path, monkeypatch):
+        from autocheck.updater import (UpdateInfo, check_pending_update,
+                                       mark_pending_update)
+        self._isolate(tmp_path, monkeypatch)
+        mark_pending_update(UpdateInfo(version="9.9.9", build_id="999.deadbee",
+                                       sha256="x", url="y"))
+        assert check_pending_update()
+        assert check_pending_update() is None
+
+    def test_a_successful_update_says_nothing(self, tmp_path, monkeypatch):
+        from autocheck.updater import (UpdateInfo, check_pending_update,
+                                       mark_pending_update)
+        from autocheck.version import build_id
+        self._isolate(tmp_path, monkeypatch)
+        mark_pending_update(UpdateInfo(version="1.0.0", build_id=build_id(),
+                                       sha256="x", url="y"))
+        assert check_pending_update() is None
+
+    def test_bookkeeping_never_blocks_an_update(self, tmp_path, monkeypatch):
+        """Marking must not raise even if the settings folder is unwritable."""
+        import autocheck.updater as u
+        from autocheck.updater import UpdateInfo, mark_pending_update
+        monkeypatch.setattr(u, "_pending_path",
+                            lambda: Path("/nonexistent-root/x/pending.json"))
+        mark_pending_update(UpdateInfo(version="1", build_id="2",
+                                       sha256="x", url="y"))

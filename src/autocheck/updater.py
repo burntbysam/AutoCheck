@@ -163,24 +163,172 @@ def verify_update(binary: Path) -> tuple[bool, str]:
     return True, out
 
 
+UPDATE_LOG = "AutoCheck-update.log"
+
+
+def _write_batch(path: Path, text: str) -> None:
+    """Write a .cmd with EXACTLY the line endings given.
+
+    newline="" disables Python's newline translation. Without it, writing
+    "\r\n" on Windows produces "\r\r\n" and cmd cannot resolve the labels.
+    """
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def update_log_path() -> Path:
+    """Where the Windows swap helper records what it did."""
+    return Path(tempfile.gettempdir()) / UPDATE_LOG
+
+
 def _windows_swap_script(new: Path, target: Path, pid: int) -> Path:
-    """A running .exe cannot overwrite itself; hand the swap to a helper."""
+    """A running .exe cannot overwrite itself; hand the swap to a helper.
+
+    The first version of this reported "update installed", then left the user on
+    the old build with nothing relaunched and no explanation. Five separate
+    defects, all of which had to be fixed:
+
+    1. **It waited on the wrong process.** ``os.getpid()`` inside a PyInstaller
+       ONEFILE build is the CHILD process: the bootloader extracts the payload
+       and runs the app as a child while the PARENT keeps the .exe open. The
+       helper saw the child exit, then tried to replace a file the parent still
+       held.
+    2. **It tried to OVERWRITE a held file.** Windows refuses that — but it
+       permits RENAMING a running executable. So we move the old one aside first
+       and drop the new one into the freed name. That removes the race entirely
+       instead of trying to win it.
+    3. **Every failure was silent.** ``>nul`` swallowed the output, no errorlevel
+       was checked, and on failure it cheerfully relaunched the OLD binary. The
+       helper now logs every step and rolls back if the second move fails.
+    4. **``timeout`` needs a console.** Launched DETACHED there is none, so it
+       failed instantly and the "wait" spun hot. ``ping`` waits without one.
+    5. **Nothing checked afterwards that the swap took.** See
+       ``mark_pending_update`` — the app now tells the user on next start.
+    """
     script = Path(tempfile.gettempdir()) / "autocheck-update.cmd"
-    script.write_text(
+    log = update_log_path()
+    old = target.with_name(target.name + ".old")
+    # newline="" is LOAD-BEARING, and its absence is a strong candidate for the
+    # original field failure. Text mode with the default newline=None translates
+    # every "\n" to os.linesep, which on Windows is "\r\n" — so the "\r\n" written
+    # here lands on disk as "\r\r\n". cmd then reads the label as "wait\r", the
+    # goto finds nothing, and the helper dies having done nothing and said
+    # nothing. Invisible on Linux, where os.linesep is "\n".
+    _write_batch(
+        script,
         "@echo off\r\n"
-        "rem Wait for AutoCheck to exit, then swap the executable and restart.\r\n"
+        "setlocal enableextensions\r\n"
+        f'set "LOG={log}"\r\n'
+        f'set "NEW={new}"\r\n'
+        f'set "TGT={target}"\r\n'
+        f'set "OLD={old}"\r\n'
+        'echo AutoCheck update helper %DATE% %TIME%> "%LOG%"\r\n'
+        'echo   new    = %NEW%>> "%LOG%"\r\n'
+        'echo   target = %TGT%>> "%LOG%"\r\n'
+        "\r\n"
+        "rem --- Wait (bounded) for the old process to go, so we do not end up\r\n"
+        "rem --- with two windows. The swap below does NOT depend on this.\r\n"
+        "set /a tries=0\r\n"
         ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >nul\r\n"
-        "  goto wait\r\n"
+        f'tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul\r\n'
+        "if errorlevel 1 goto gone\r\n"
+        "set /a tries+=1\r\n"
+        "if %tries% GEQ 30 (\r\n"
+        f'  echo   note: process {pid} still running; continuing anyway>> "%LOG%"\r\n'
+        "  goto gone\r\n"
         ")\r\n"
-        f'move /y "{new}" "{target}" >nul\r\n'
-        f'start "" "{target}"\r\n'
-        'del "%~f0"\r\n',
-        encoding="utf-8",
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        "goto wait\r\n"
+        ":gone\r\n"
+        "\r\n"
+        "rem --- Renaming a RUNNING exe is allowed; overwriting one is not.\r\n"
+        'if exist "%OLD%" del /f /q "%OLD%" >nul 2>&1\r\n'
+        'move /y "%TGT%" "%OLD%" >> "%LOG%" 2>&1\r\n'
+        "if errorlevel 1 (\r\n"
+        '  echo   FAILED: could not move the old program aside>> "%LOG%"\r\n'
+        "  goto fail\r\n"
+        ")\r\n"
+        'move /y "%NEW%" "%TGT%" >> "%LOG%" 2>&1\r\n'
+        "if errorlevel 1 (\r\n"
+        '  echo   FAILED: could not put the new program in place; rolling back>> "%LOG%"\r\n'
+        '  move /y "%OLD%" "%TGT%" >> "%LOG%" 2>&1\r\n'
+        "  goto fail\r\n"
+        ")\r\n"
+        'if not exist "%TGT%" (\r\n'
+        '  echo   FAILED: new program is not there after the move; rolling back>> "%LOG%"\r\n'
+        '  move /y "%OLD%" "%TGT%" >> "%LOG%" 2>&1\r\n'
+        "  goto fail\r\n"
+        ")\r\n"
+        'echo   swapped OK>> "%LOG%"\r\n'
+        'del /f /q "%OLD%" >nul 2>&1\r\n'
+        'start "" "%TGT%"\r\n'
+        'echo   relaunched>> "%LOG%"\r\n'
+        # Deliberately NOT self-deleting. cmd reads a batch file line by line,
+        # so deleting it mid-script can make the next line fail to read. This is
+        # the component that just failed in the field; a stale 2 KB file in TEMP
+        # is a much better trade than another obscure failure mode, and the log
+        # beside it is worth keeping anyway.
+        "exit /b 0\r\n"
+        "\r\n"
+        ":fail\r\n"
+        'echo   UPDATE NOT INSTALLED - the existing version is unchanged>> "%LOG%"\r\n'
+        'start "" "%TGT%"\r\n'
+        "exit /b 1\r\n",
     )
     return script
+
+
+def _pending_path() -> Path:
+    from .settings import settings_path
+    return settings_path().with_name("pending_update.json")
+
+
+def mark_pending_update(info: UpdateInfo) -> None:
+    """Record which build we are about to install, so the next start can check.
+
+    Without this, a swap that fails leaves the user on the old version with the
+    app cheerfully reporting "update installed" — which is exactly what happened
+    on Sam's PC. A silent no-op is the one outcome an updater must never have.
+    """
+    try:
+        p = _pending_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"build_id": info.build_id,
+                                 "version": info.version}), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - never block an update on bookkeeping
+        pass
+
+
+def check_pending_update() -> str | None:
+    """Did the last update actually take effect? Returns a message if not.
+
+    Called once on start. Clears the marker either way, so the message appears
+    once and never nags.
+    """
+    p = _pending_path()
+    try:
+        if not p.exists():
+            return None
+        data = json.loads(p.read_text(encoding="utf-8"))
+        p.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        return None
+
+    expected = str(data.get("build_id") or "")
+    if not expected or expected == build_id():
+        return None
+    log = update_log_path()
+    detail = f"\n\nDetails were written to:\n{log}" if log.exists() else ""
+    return (
+        f"The last update did not take effect.\n\n"
+        f"AutoCheck tried to install {data.get('version', '?')} "
+        f"(build {expected}) but is still running build {build_id()}. "
+        f"Your existing version is unchanged and safe to use.\n\n"
+        f"This usually means the program file could not be replaced — most "
+        f"often because it is in a folder you cannot write to, or a copy was "
+        f"still open. Downloading AutoCheck.exe again by hand always works."
+        f"{detail}"
+    )
 
 
 def apply_update(new_binary: Path, target: Path | None = None) -> None:

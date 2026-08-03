@@ -545,3 +545,55 @@ pages 1-5 of 141F contain no "Customer" string at all), so a per-page rule would
 raise five false NEEDS_REVIEW per document — 65 across a job like 8601. Doing it
 properly needs a document-level check, and whether a blank customer on a fab BOM
 is even an error is Sam's call, not mine to invent. **Ask before building.**
+
+## The Windows self-replacement was broken (Sam, 2026-08-03) — the "still unproven" path
+
+Reported from the shop PC: **"the updater seems to install the update, but does
+not re-open the app, and when manually re-opened the previous version persists."**
+This is exactly the path recorded above as *"Still unproven: ... the Windows
+self-replacement (detached helper waits for the PID, swaps, relaunches)."* It had
+never run, and it did not work. **An unproven path is a broken path until a real
+machine says otherwise.**
+
+FIVE defects in `_windows_swap_script`, each sufficient on its own:
+
+1. **CRLF became CRCRLF — the prime suspect.** `Path.write_text()` uses text mode
+   with `newline=None`, which translates every `\n` to `os.linesep`. On Windows
+   that turns the `\r\n` in the script into `\r\r\n`; cmd then reads the label as
+   `wait\r`, every `goto` fails, and the helper dies silently. **Invisible on
+   Linux, where `os.linesep` is `\n`** — the same shape as the cp1252 mojibake
+   and the two packaging bugs before it. Fixed with an explicit
+   `open(..., newline="")` helper.
+2. **It waited on the WRONG PROCESS.** `os.getpid()` in a PyInstaller ONEFILE
+   build is the CHILD: the bootloader extracts the payload and runs the app as a
+   child while the PARENT keeps the .exe open. The helper saw the child exit and
+   then tried to replace a file the parent still held.
+3. **It tried to OVERWRITE a held file.** Windows forbids that — but it PERMITS
+   RENAMING a running executable. The swap now moves the old exe aside first and
+   drops the new one into the freed name, which removes the race instead of
+   trying to win it. The PID wait is now only cosmetic (avoid two windows) and is
+   bounded, so it can never hang the swap.
+4. **Every failure was silent.** `>nul` swallowed the output and no errorlevel was
+   checked, so a failed move fell through to `start` and relaunched the OLD
+   binary. Now every step is logged to `%TEMP%\AutoCheck-update.log`, both moves
+   are error-checked, and a failed second move ROLLS BACK.
+5. **`timeout /t 1` needs a console.** Launched DETACHED there is none, so it
+   failed instantly and the wait spun hot. `ping -n 2 127.0.0.1` waits without one.
+
+Also removed the mid-script `del "%~f0"`: cmd reads a batch file line by line and
+deleting it before the last line can make the next read fail. A stale 2 KB file
+in TEMP is a far better trade, and the log beside it is worth keeping.
+
+**The worst part was not the swap failing — it was AutoCheck SAYING IT HAD
+UPDATED.** A QC tool whose whole value is that its word means something cannot
+report a success it did not achieve. `mark_pending_update()` now records the build
+being installed BEFORE handing over to the helper, and `check_pending_update()`
+runs on the next start: if the running build id is not the one promised, the user
+is told plainly, once, with the log path. The dialog no longer promises a restart
+it cannot guarantee either.
+
+**Test lesson repeated:** the batch cannot be executed on Linux, so the tests
+assert the DECISION and the STRUCTURE, not the shell — rename-before-overwrite,
+errorlevel checks present, rollback path present, log written, no console-only
+`timeout`, bounded wait, and the raw bytes contain zero `\r\r\n`. Each of the six
+was verified to FAIL against the original script text before being committed.

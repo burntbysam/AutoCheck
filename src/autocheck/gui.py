@@ -28,7 +28,8 @@ from tkinter import filedialog, messagebox, ttk
 from .models import Status
 from .pipeline import RunResult, run_check
 from .settings import load_settings, save_settings
-from .updater import apply_update, check_for_update, download_update, verify_update
+from .updater import (apply_update, check_for_update, check_pending_update,
+                      download_update, mark_pending_update, verify_update)
 from .version import version_string
 
 APP_TITLE = "AutoCheck — Drawing QC"
@@ -95,9 +96,20 @@ class AutoCheckApp(ttk.Frame):
         self.var_source.trace_add("write", lambda *_: self._refresh_run_button())
         self._refresh_run_button()
         self.after(120, self._drain_queue)
+        # If we told the user we were installing an update last time, prove it
+        # took. A silent no-op left Sam on the old build believing otherwise.
+        self.after(400, self._report_failed_update)
         # Look for a newer build in the background. Never blocks the window and
         # stays silent if there is no network or no update source.
         threading.Thread(target=self._check_update, daemon=True).start()
+
+    def _report_failed_update(self) -> None:
+        try:
+            msg = check_pending_update()
+        except Exception:  # noqa: BLE001 - never stop the window opening
+            return
+        if msg:
+            messagebox.showwarning("Update did not install", msg)
 
     # ------------------------------------------------------------------ build
     def _build(self) -> None:
@@ -358,6 +370,11 @@ class AutoCheckApp(ttk.Frame):
                 return
 
             self._queue.put(("update_status", "Installing…"))
+            # Record the build we are installing BEFORE handing over to the
+            # swap helper, so that if the swap silently fails the next start
+            # can say so instead of leaving the user on the old version
+            # believing they updated.
+            mark_pending_update(info)
             apply_update(new)
             self._queue.put(("update_done", info))
         except Exception as e:  # noqa: BLE001
@@ -450,11 +467,15 @@ class AutoCheckApp(ttk.Frame):
                                                    "still on the current version.")
                     messagebox.showwarning("Update not installed", str(payload))
                 elif kind == "update_done":
-                    self.lbl_update.configure(text="Update installed — restarting…")
+                    self.lbl_update.configure(text="Installing update — restarting…")
                     messagebox.showinfo(
-                        "Update installed",
-                        f"AutoCheck {payload.label} has been installed and checked.\n\n"
-                        "This window will close and the new version will open.")
+                        "Installing the update",
+                        f"AutoCheck {payload.label} has been downloaded and "
+                        f"checked.\n\n"
+                        "This window will now close and the new version should "
+                        "open by itself. If it does not, open AutoCheck again "
+                        "the way you normally do — it will tell you whether the "
+                        "update went in.")
                     self.master.destroy()
                     return
         except queue.Empty:
