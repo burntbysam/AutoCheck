@@ -339,6 +339,28 @@ by simulating the child process (`monkeypatch` on `subprocess.run`), and the
 "cannot run at all" case is tested with an inert file. Lesson: test the decision,
 not the shell.
 
+**Run #5 failed on SCRIPT INJECTION, in our own workflow.**
+`${{ github.event.head_commit.message }}` was interpolated straight into the
+PowerShell body, so the previous commit's quotes and newlines became code
+("Unexpected token 'Not'"). The breakage was the harmless symptom — the real
+problem is arbitrary text reaching a script that runs on the build machine. Fixed
+by passing it through `env:` and reading `$env:HEAD_COMMIT_MESSAGE`; NEVER inline
+untrusted text in a `run:` block. Every other interpolation in the workflow was
+audited and comes from steps outputs / `github.sha` / `github.repository` /
+`github.run_number` / secrets. The fixing commit deliberately contained quotes and
+newlines so a green run proved the fix.
+
+**Run #6 GREEN — the update chain is verified against the LIVE release.**
+Published: `AutoCheck.exe` (129.6 MB) + `latest.json`, tag `windows-latest-build`,
+`prerelease: false`. Verified from a clean machine with NO env override, i.e. the
+shipping default URL: manifest fetched unauthenticated in ~2s, update detected
+(`1.0.0 build 6.eeb43fc`), the real 129.6 MB binary downloaded, and its SHA256
+MATCHED the published value; the payload is a genuine `MZ` PE executable.
+**Still unproven:** running the Windows binary's `--selftest` from the updater and
+the Windows self-replacement (detached helper waits for the PID, swaps, relaunches).
+Those need two published builds and a real Windows box — install build N, let CI
+publish N+1, click Update now.
+
 ## Commands
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`
