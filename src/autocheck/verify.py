@@ -69,7 +69,7 @@ def verify_corpus(corpus_dir: str | Path = "corpus", job: str | None = None) -> 
 
     results: list[DrawingResult] = []
     for exp_file in sorted(expected_dir.glob("*.json")):
-        exp = json.loads(exp_file.read_text())
+        exp = json.loads(exp_file.read_text(encoding="utf-8"))
         src = exp["source"]
         pdf = pdfs.get(src)
         if pdf is None:
@@ -151,10 +151,10 @@ def format_report(results: list[DrawingResult], last: dict | None = None) -> str
 def load_last_run(corpus_dir: str | Path = "corpus") -> dict | None:
     p = Path(corpus_dir) / ".last_run.json"
     if p.exists():
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     return None
 
 
 def save_last_run(results: list[DrawingResult], corpus_dir: str | Path = "corpus") -> None:
     p = Path(corpus_dir) / ".last_run.json"
-    p.write_text(json.dumps({r.name: r.ok for r in results}, indent=2))
+    p.write_text(json.dumps({r.name: r.ok for r in results}, indent=2), encoding="utf-8")

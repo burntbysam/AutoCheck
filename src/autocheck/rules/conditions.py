@@ -302,22 +302,113 @@ def sheet_count_consistency(sheet, ctx, params, doc) -> PrimitiveResult:
 # form. This targets job codes without flagging dimensions/years, because a bare
 # 4-digit number NOT followed by a 3-digit run does not match.
 _JOB_IN_CONTEXT = re.compile(r"(?<!\d)(\d{4})[-\s]?(\d{3})(?!\d)")
-# Standalone job-code token (title-block PROJECT NUMBER / job fields checked directly).
+
+# --------------------------------------------------------------------------- #
+# Identity tokens on a sheet whose title block cannot be read
+# --------------------------------------------------------------------------- #
+# On a vector-only sheet the title block does not exist as text, so OCR'd page
+# text is the ONLY place the job number appears. Three shapes carry a job code on
+# these drawings, measured across the real 8601 job:
+#
+#   8600-205-I          drawing number      -> code followed by a 3-digit run
+#   CAL8600N001CG       nVent tag           -> code inside a CAL...N tag
+#   8600                bare code
+#
+# The first two are unambiguous job positions. A bare 4-digit number is not - the
+# same shape matches alloy 3003 and the year 2026 - so a bare token counts only
+# when it is in the job's own numeric family (same leading digit as this job's
+# number). Measured on the three vector sheets available: 3/3 real errors on
+# 205-I, 0 false positives on 201-I and 203-I.
+_IDENT_DRAWING_NO = re.compile(r"(?<!\d)(\d{4})(?=-\d{3})")
+_IDENT_CAL_TAG = re.compile(r"CAL(\d{4})(?=[A-Za-z])", re.I)
+_DATE_LIKE = re.compile(r"\d{1,2}/\d{1,2}/\d{2,4}")
+
+
+def identity_tokens(text: str, job: str):
+    """Yield (kind, code, offset) for job-shaped codes in ``text``.
+
+    ``job`` supplies the numeric family for the bare-token case. Date-looking
+    text is skipped outright: AutoCheck's own stamp prints ``07/20/2026`` on
+    every sheet it has already touched, and 2026 is otherwise a fine 4-digit
+    token.
+    """
+    if not text or _DATE_LIKE.search(text):
+        return
+    hits: list[tuple[str, str, int]] = []
+    for m in _IDENT_DRAWING_NO.finditer(text):
+        hits.append(("drawing number", m.group(1), m.start(1)))
+    for m in _IDENT_CAL_TAG.finditer(text):
+        hits.append(("tag", m.group(1), m.start(1)))
+    if job and job[0].isdigit():
+        family = re.compile(rf"(?<!\d){re.escape(job[0])}\d{{{len(job) - 1}}}(?!\d)")
+        for m in family.finditer(text):
+            # Don't re-report a code already captured in a stronger context.
+            if not any(abs(m.start() - h[2]) <= 4 for h in hits):
+                hits.append(("job number", m.group(0), m.start()))
+    yield from hits
+
+
+def fab_item_numbers_unique(sheet, ctx, params, doc) -> PrimitiveResult:
+    """FAB item numbers ("A.0100", "CF.12") must not repeat on a sheet.
+
+    DUPLICATES ONLY, deliberately. The obvious companion check - "no gaps in the
+    sequence" - is NOT done here, because the real data says it would be wrong:
+    on 8601-141F, which Sam confirms is clean, group CF skips 8 and 11, CG skips
+    8/17/18, EA2 skips 2 and 11 and LS skips 9 and 10. Gaps are ordinary in FAB
+    numbering (items get dropped during design), so flagging them would
+    manufacture false accusations on a good drawing - exactly the failure this
+    release is fixing on the MAIN template.
+
+    A repeated item number, by contrast, is unambiguous: two rows cannot both be
+    A.0104.
+
+    params: message, message_dup. Reconciliation: raw == emitted.
+    """
+    key = params.get("cell", "item_no")
+    seen: dict[str, list] = {}
+    for row in sheet.bom_rows:
+        cell = row.cells.get(key)
+        val = (cell.value or "").strip() if cell else ""
+        if not val or "." not in val:
+            # Bare assembly headers ("A", "JB2") legitimately repeat as group
+            # titles; only numbered sub-items are required to be unique.
+            continue
+        seen.setdefault(val, []).append(row)
+
+    findings: list[Finding] = []
+    for val, rows in seen.items():
+        if len(rows) < 2:
+            continue
+        for row in rows[1:]:
+            findings.append(_mk(
+                params["_rule_id"], params, status=Status.FAIL, page_no=sheet.page_no,
+                sheet_type=sheet.sheet_type, region=Region.BOM,
+                message=_fmt(params.get("message_dup", params["message"]), found=val),
+                bbox=row.bbox, found=val))
+    return PrimitiveResult(findings, raw_matches=len(findings))
 
 
 def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
     """Flag a foreign job on the drawing, whitelist model.
 
-    v1.0 = IDENTITY-FIELD check only: the drawing's own identity fields
-    (PROJECT NUMBER, drawing number prefix) must carry this job's number. This is
-    the reliable, false-positive-free interpretation of the user's "whitelist of
-    criteria" and it does NOT scan BOM part numbers or the body — a broad body
-    scan re-flags legitimate cross-job part references (e.g. 8576-302-I) that the
-    now-scrapped 300-series suppression rule used to allow. Body scanning is behind
-    ``scan_body`` (default off) pending the user's decision on suppression.
+    Identity is read from the title block WHEN THAT IS POSSIBLE: the drawing's own
+    fields (PROJECT NUMBER, drawing number prefix) must carry this job's number.
+    A broad body scan is deliberately NOT done on such a sheet, because it
+    re-flags legitimate cross-job part references (e.g. 8576-302-I on 141F) that
+    the now-scrapped 300-series suppression rule used to allow.
+
+    **When the title block cannot be read at all, the page text is the only
+    identity we have, so it is scanned** (``scan_identity_when_unreadable``,
+    default on). This is not a relaxation of the false-positive rule, it is the
+    same rule applied to the only available source: without it a vector-only
+    sheet gets NO content check whatsoever, which is how ``8601-205-I`` — the one
+    corpus drawing with known errors — reported zero of its three for the whole
+    of v1.0. Such a sheet is NEEDS_REVIEW regardless, so a human is already
+    looking; missing all three real errors costs far more than an extra box.
 
     Required context: job_number -> else NEEDS_REVIEW (never PASS).
-    params: message, message_field, identity_fields, scan_body, job_family.
+    params: message, message_field, message_token, identity_fields, scan_body,
+            job_family, scan_identity_when_unreadable.
     Reconciliation: raw_matches == emitted (suppression empty in v1.0).
     """
     job = ctx.job_number
@@ -334,7 +425,11 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
     seen: set[tuple] = set()
 
     def _pos(cell) -> tuple:
-        return (round(cell.bbox.x0), round(cell.bbox.y0)) if cell.bbox else (0, 0)
+        # Rounded to a 4pt grid, not to the point: the same token read by two OCR
+        # passes lands a point apart, and one wrong job number must count once.
+        if not cell.bbox:
+            return (0, 0)
+        return (round(cell.bbox.x0 / 4), round(cell.bbox.y0 / 4))
 
     def _emit(code, cell, region, msg_template, **fmt):
         dk = (code, _pos(cell))
@@ -348,10 +443,12 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
             bbox=cell.bbox, found=code, expected=job, confidence=cell.confidence))
 
     # IDENTITY check: the drawing's own job/project/drawing-number must be this job.
+    identity_was_readable = False
     for fld in params.get("identity_fields", ["job_number", "drawing_number"]):
         cell = sheet.title_block.get(fld)
         if not (cell and (cell.value or "").strip()):
             continue
+        identity_was_readable = True
         v = cell.value.strip()
         # Find the job code anywhere in the field, not just at the start: FAB
         # drawing numbers are prefixed (e.g. "A-8601-141"). An anchored match
@@ -372,6 +469,16 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
         if code != job:
             _emit(code, cell, Region.TITLE_BLOCK,
                   params.get("message_field", params["message"]), field=fld)
+
+    # FALLBACK IDENTITY SCAN: the title block gave us nothing, so the page text is
+    # all we have. Vector-only sheets land here, which is the whole point.
+    if not identity_was_readable and params.get("scan_identity_when_unreadable", True):
+        for region, key, cell in iter_text_cells(sheet):
+            for kind, code, _off in identity_tokens(cell.value, job):
+                if code == job:
+                    continue
+                _emit(code, cell, region,
+                      params.get("message_token", params["message"]), kind=kind)
 
     # Optional BODY scan (default OFF in v1.0 — see docstring). Constrained to a job
     # family regex so it cannot match arbitrary part/catalog numbers like 1100182.
@@ -396,4 +503,5 @@ PRIMITIVES = {
     "bom_item_sequence": bom_item_sequence,
     "sheet_count_consistency": sheet_count_consistency,
     "contamination_scan": contamination_scan,
+    "fab_item_numbers_unique": fab_item_numbers_unique,
 }

@@ -13,4 +13,8 @@ rules:
     params:
       message: 'CONTAMINATION — Found job/project number "{found}" but this drawing belongs to job {expected}. This looks like content from another job. Correct it to {expected}.'
       message_field: 'TITLE BLOCK — The {field} shows job "{found}" but this drawing belongs to job {expected}. Correct it to {expected}.'
+      # Used when the title block could not be read and the job code was found by
+      # OCR instead. Says so plainly: the box is where OCR saw it, which on a
+      # vector sheet can sit a little off the printed text.
+      message_token: 'WRONG JOB NUMBER — This {kind} reads "{found}" but this drawing belongs to job {expected}. Correct it to {expected}. (Read by OCR — this sheet has no readable text layer, so check the whole sheet by hand.)'
     suppression: []   # v1.0: none (no 300-series, no BUS SECTION)

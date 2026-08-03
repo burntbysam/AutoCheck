@@ -68,7 +68,11 @@ def load_rules(defs_dir: str | Path | None = None) -> list[RuleDef]:
     rules: list[RuleDef] = []
     seen: set[str] = set()
     for f in sorted(d.glob("*.yaml")):
-        data = yaml.safe_load(f.read_text()) or {}
+        # encoding is EXPLICIT: read_text() defaults to the locale encoding, which
+        # is cp1252 on a stock Windows box. Every rule message contains an em dash,
+        # so on Windows the designer read "BOM â€” Item number..." on every markup.
+        # Invisible on Linux, 100% reproducible on Windows.
+        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
         items = data.get("rules", data) if isinstance(data, dict) else data
         if isinstance(items, dict):
             items = [items]

@@ -44,12 +44,33 @@ def _cell_from(words: list[Word]) -> Cell:
 # --------------------------------------------------------------------------- #
 # MAIN template
 # --------------------------------------------------------------------------- #
+# The words that actually make up the MAIN header row. Anything else that got
+# grouped onto the same line is drawing content, not header.
+_MAIN_HEADER_LABELS = {"#", "A/S/M", "QTY.", "QTY", "U/M", "DESCRIPTION",
+                       "DWG.", "DWG", "OR", "PART", "No.", "NO.", "NO",
+                       "EQUIPMENT", "TAG"}
+
+
 def _find_main_header(lines):
     for ln in lines:
         up = ln.text.upper()
         if "DESCRIPTION" in up and ("A/S/M" in up or "#" in ln.text):
             return ln
     return None
+
+
+def _header_bottom(header) -> float:
+    """Bottom edge of the header LABELS, ignoring anything else on that line.
+
+    Line grouping is purely geometric, so a dimension callout printed in the
+    drawing beside the BOM ("27\"") joins the header line and drags its y1 down
+    past the first data row. On 8601-011-CF that silently deleted BOM row 1 and
+    the sequence rule then reported "Item number(s) 1 are missing" - a false
+    accusation on a correct drawing, in the very first production run.
+    """
+    label_ys = [w.y1 for w in header.words
+                if w.text.upper().strip() in _MAIN_HEADER_LABELS]
+    return max(label_ys) if label_ys else header.y1
 
 
 def extract_main_bom(page) -> list[BomRow]:
@@ -108,7 +129,8 @@ def extract_main_bom(page) -> list[BomRow]:
     right_hi = hx["equip"].x1 + 200 if has_equip else hx["dwg"].x0 + 200
 
     # Candidate data words: inside the BOM x-window, below the header.
-    cand = [w for w in words if left_lo <= w.cx <= right_hi and w.y0 > header.y1 - 1]
+    cand = [w for w in words
+            if left_lo <= w.cx <= right_hi and w.y0 > _header_bottom(header) - 1]
     data_lines = group_lines(cand)
     data_lines.sort(key=lambda ln: ln.y0)
 
@@ -145,11 +167,15 @@ def extract_main_bom(page) -> list[BomRow]:
 # --------------------------------------------------------------------------- #
 # FAB template (QR-4.04.16) — best-effort; coarse bands.
 # --------------------------------------------------------------------------- #
+# A FAB item number is either an assembly header ("A", "A5", "JB2", "EA2") or a
+# sub-item under one ("A.0100", "AA.01", "CF.12"). Anything else that lands in
+# the ITEM NO band is drawing text, not an item number.
+_FAB_ITEM_RE = re.compile(r"[A-Z]{1,3}\d{0,2}(?:\.\d{2,4})?")
 def extract_fab_bom(page) -> list[BomRow]:
     words = load_words(page)
     lines = group_lines(words)
 
-    rev = dwgpart = desc = None
+    rev = dwgpart = desc = item = None
     header_y1 = None
     for w in words:
         t = w.text.upper()
@@ -159,6 +185,8 @@ def extract_fab_bom(page) -> list[BomRow]:
             dwgpart = w
         elif t == "DESCRIPTION" and desc is None:
             desc = w
+        elif t == "ITEM" and item is None:
+            item = w
     if not (dwgpart and desc):
         return []
     header_y1 = max(w.y1 for w in (rev, dwgpart, desc) if w is not None)
@@ -172,6 +200,13 @@ def extract_fab_bom(page) -> list[BomRow]:
     desc_hi = desc.x0 + 120
 
     bands = {"rev": (rev_lo, rev_hi), "part_no": (partno_lo, partno_hi), "description": (desc_lo, desc_hi)}
+
+    # ITEM NO column ("A.0100", "A5.01", "AA.01"). Previously dropped entirely,
+    # which is why every FAB row had row_no=None and the sequence rule examined
+    # zero rows while still reporting an affirmative PASS. It sits between the
+    # ASM BLD column and the description.
+    if item is not None:
+        bands["item_no"] = (item.x0 - 12, min(item.x0 + 32, desc_lo))
 
     cand = [w for w in words if rev_lo - 5 <= w.cx <= desc_hi and w.y0 > header_y1 + 1]
     data_lines = group_lines(cand)
@@ -189,6 +224,11 @@ def extract_fab_bom(page) -> list[BomRow]:
             ws = _pick(ln.words, lo, hi)
             if ws:
                 cells[key] = _cell_from(ws)
+        # The item band can catch a dimension that starts near the column edge
+        # (e.g. '27 3/8"'). Only a real item number stays.
+        it = cells.get("item_no")
+        if it is not None and not (it.value and _FAB_ITEM_RE.fullmatch(it.value.strip())):
+            del cells["item_no"]
         partno_ok = bool(cells.get("part_no") and cells["part_no"].value and _PARTNO_RE.search(cells["part_no"].value))
         desc_ok = bool(cells.get("description") and cells["description"].value)
         if not (partno_ok or desc_ok):

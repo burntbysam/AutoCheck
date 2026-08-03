@@ -9,7 +9,7 @@
   "notes": "Vector-only sheet: text is drawn as line geometry (1257 vector objects, ~70 native text chars = the agent stamp only). A text-layer search returns nothing and would falsely pass. Must be OCR'd. Ground truth (user): the job/project prefix is printed as '8600' three times where it should be '8601'. Because extraction relies on OCR, an additional NEEDS_REVIEW 'OCR - verify manually' outcome on this sheet is acceptable and expected (it must not read clean).",
   "expected_findings": [
     {
-      "rule_id": "contamination_job_number",
+      "rule_id": "CONTAM-JOB",
       "rule_class": "intrinsic",
       "region": "title_block",
       "status": "FAIL",

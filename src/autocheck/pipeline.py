@@ -106,6 +106,7 @@ def run_check(
     ran: set[str] = set()
     skipped: dict[str, str] = {}
     placement_warnings: list[str] = []
+    save_notes: list[str] = []
 
     for i, pdf in enumerate(pdfs):
         if progress:
@@ -133,6 +134,14 @@ def run_check(
                         f"- CHECK STAMP PLACEMENT BY HAND")
                 placement_warnings.append(f"{Path(out_pdf).name}: {warn}")
 
+            # The previous copy was open in a viewer, so this one was written
+            # under a different name. The drawing WAS checked - say where it went
+            # rather than letting the reader think the name is a mistake.
+            save_note = getattr(write_annotated_pdf, "last_save_note", None)
+            if save_note:
+                warn = f"{warn} | {save_note}" if warn else save_note
+                save_notes.append(save_note)
+
             result.files.append(FileResult(
                 source=Path(pdf), output=Path(out_pdf),
                 status=report.document_status,
@@ -154,6 +163,9 @@ def run_check(
     if placement_warnings:
         summary += ("\n\nSTAMP PLACEMENT WARNINGS:\n"
                     + "\n".join(f"  !! {w}" for w in placement_warnings) + "\n")
+    if save_notes:
+        summary += ("\n\nSAVED UNDER A DIFFERENT NAME (old copy was open):\n"
+                    + "\n".join(f"  !! {n}" for n in save_notes) + "\n")
     errored = [f for f in result.files if f.error]
     if errored:
         summary += ("\n\nFILES THAT COULD NOT BE PROCESSED:\n"
@@ -161,7 +173,10 @@ def run_check(
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     summary_path = out_dir / f"run_summary_{stamp}.txt"
-    summary_path.write_text(summary)
+    # Explicit encoding: finding messages reach this text, and writing an em dash
+    # with the Windows locale default raises UnicodeEncodeError - which would lose
+    # the whole run summary at the very last step.
+    summary_path.write_text(summary, encoding="utf-8")
 
     result.summary = summary
     result.summary_path = summary_path

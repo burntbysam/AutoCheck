@@ -70,11 +70,44 @@ blacklist.
 - **FAIL** for each unique occurrence (e.g. `8600-...` on an 8601 drawing).
 - **Region:** wherever found (title_block, bom, ...), tracked per finding.
 - **Corpus proof:** `8601-205-I` — "8600" ×3 → B=3. Vector-only, OCR-only.
+- **Where it looks.** On a sheet whose title block CAN be read, only the
+  drawing's own identity fields are checked. The BOM body is deliberately NOT
+  scanned, because drawings legitimately reference other jobs' parts — `8601-141F`
+  lists `8576-14101-I` and that is correct, not contamination.
+- **On a sheet whose title block CANNOT be read** (a vector-only sheet, where the
+  text is drawn as line geometry), the OCR'd page text is the only identity
+  available, so it is scanned. A job code counts when it is a drawing number
+  (`8600-205-I`), an nVent tag (`CAL8600N071CG`), or a bare code in this job's
+  own number family. A bare number outside the family is ignored: alloy `3003`
+  and the year `2026` are the same shape as a job number.
 
 > **Suppression:** SCRAPPED for v1.0 (no 300-series, no BUS SECTION). The
 > config-driven suppression engine exists but ships with an empty ruleset; the
 > reconciliation invariant `raw == surviving + suppressed` is still asserted per
 > page (suppressed always 0).
+
+---
+
+## Intrinsic — Bill of Material (the FAB template, "F" sheets)
+
+The fabrication sheets use a different form (`QR-4.04.16 Rev 4(b)`) with its own
+fields, so the title-block rules above do not apply to them. These do.
+
+### ✅ FAB-JOB-POPULATED — Job Number filled in
+### ✅ FAB-DWGNO-POPULATED — Drawing Number filled in
+### ✅ FAB-PAGE-CALLOUT — "Page X of Y" filled in
+- **FAIL** if blank or a placeholder; **NEEDS_REVIEW** if the field cannot be
+  located at all.
+
+### ✅ FAB-ITEM-UNIQUE — Item numbers are used once each
+Item numbers on the fabrication BOM (`A.0100`, `CF.12`, `AA.01`) must not repeat.
+- **FAIL** for each repeat. Two rows cannot both be `A.0104`.
+- **Gaps are NOT flagged, on purpose.** Missing numbers are normal in fabrication
+  BOMs — items get dropped as a design settles. `8601-141F`, which is a clean
+  drawing, skips CF.08, CF.11, CG.08, CG.17, CG.18, EA2.02, EA2.11, LS.09 and
+  LS.10. A gap check would report nine errors on a good drawing.
+- Bare assembly headings (`A`, `JB2`) repeat legitimately as group titles and are
+  not treated as item numbers.
 
 ---
 

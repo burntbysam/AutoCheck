@@ -133,7 +133,15 @@ def classify_text_layer(page) -> TextLayer:
 _DWGNO_RE = re.compile(r"(\d{3,})-(\d{3})-?([A-Za-z][A-Za-z0-9]{0,2})\b")
 
 # Which suffix families belong to which template, when we can only see the code.
-_MAIN_SUFFIXES = {"A5", "CG", "I"}
+# Used ONLY as a fallback for pages with no text signals at all (the vector
+# trap), where the template cannot be read off the page.
+#
+# Extended from the first full-job run (8601, 61 drawings), which introduced four
+# types the 4-drawing corpus never showed: CF, JB3, A1 and bare A. A vector-only
+# sheet whose suffix is not listed here classifies as UNKNOWN, which is safe - it
+# is NEEDS_REVIEW either way - but it also skips the main-template title-block
+# rules, so a genuinely new suffix should be added here as it appears.
+_MAIN_SUFFIXES = {"A", "A1", "A5", "CF", "CG", "I", "JB3"}
 _FAB_SUFFIXES = {"F"}
 
 

@@ -58,7 +58,13 @@ def test_launcher_selftest_verifies_the_build():
 
     # The rule set must actually load — a build without it would call every
     # drawing clean, which is the failure this self-test exists to catch.
-    assert "rules            : 11" in out, out
+    # The count is derived, not hardcoded: a literal drifts every time a rule is
+    # added (it broke when the four FAB rules landed) and the temptation is then
+    # to "fix" the guard rather than look at it.
+    from autocheck.rules.loader import load_rules
+    n_rules = len(load_rules())
+    assert n_rules >= 10, f"suspiciously few rules: {n_rules}"
+    assert f"rules            : {n_rules}" in out, out
     assert "PDF engine       : PyMuPDF" in out, out
     # It must have really checked the drawings, not just imported libraries.
     assert "end-to-end check" in out, out
@@ -104,7 +110,8 @@ def test_selftest_survives_a_windowed_build_with_no_stdout(tmp_path):
     import tempfile, pathlib
     report = pathlib.Path(tempfile.gettempdir()) / "AutoCheck-selftest.txt"
     assert report.exists()
-    assert "rules            : 11" in report.read_text()
+    from autocheck.rules.loader import load_rules
+    assert f"rules            : {len(load_rules())}" in report.read_text()
 
 
 def test_runs_from_a_jobcontext_with_no_file_on_disk(tmp_path):
@@ -116,9 +123,12 @@ def test_runs_from_a_jobcontext_with_no_file_on_disk(tmp_path):
                      drawing_number_pattern=default_drawing_number_pattern("8601"))
     result = run_check("corpus/known_good", "SS", ctx, tmp_path / "out")
     assert len(result.files) == 3
-    # Same verdicts as the job-file path: two clean, one needing review.
-    assert result.n_clean == 2
-    assert result.n_review == 1
+    # Same verdicts as the job-file path. All three known_good drawings are
+    # genuinely clean now: 141F used to land in NEEDS_REVIEW because nothing on
+    # the FAB template was actually checkable, and it earns its PASS since the
+    # FAB item column and FAB-scoped rules exist.
+    assert result.n_clean == 3
+    assert result.n_review == 0
 
 
 def test_job_details_round_trip_through_a_file(tmp_path):

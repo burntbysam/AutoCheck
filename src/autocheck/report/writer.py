@@ -19,6 +19,57 @@ from .stamp import place_stamp
 from .summary_page import append_summary_page
 
 
+class OutputLockedError(RuntimeError):
+    """The output PDF could not be written because something else holds it open."""
+
+
+# Windows refuses to replace a file that another program has open, and MuPDF
+# surfaces that as a raw "FzErrorSystem: code=2: cannot remove file ...:
+# Permission denied". A real 61-drawing run lost a whole drawing to this because
+# the previous copy was still open in a PDF viewer.
+_LOCK_HINTS = ("permission denied", "being used by another process",
+               "cannot remove file", "access is denied", "errno 13")
+
+
+def _looks_locked(err: Exception) -> bool:
+    msg = str(err).lower()
+    return isinstance(err, PermissionError) or any(h in msg for h in _LOCK_HINTS)
+
+
+def _save_copy(doc, out_path: Path) -> tuple[Path, str | None]:
+    """Save ``doc`` to ``out_path``, working around a locked previous copy.
+
+    Returns (actual_path, note). Rather than losing the drawing when the old
+    output is open in a viewer, the copy is written under the next free
+    ``(2)``/``(3)`` name and the caller is told why.
+    """
+    try:
+        doc.save(str(out_path), deflate=True, garbage=3)
+        return out_path, None
+    except Exception as e:  # noqa: BLE001 - inspected below, re-raised if unrelated
+        if not _looks_locked(e):
+            raise
+
+    for n in range(2, 10):
+        alt = out_path.with_name(f"{out_path.stem} ({n}){out_path.suffix}")
+        if alt.exists():
+            continue
+        try:
+            doc.save(str(alt), deflate=True, garbage=3)
+            return alt, (f'"{out_path.name}" was open in another program, so this '
+                         f'check was saved as "{alt.name}" instead. Close the old '
+                         f"copy and delete it when you have finished with it.")
+        except Exception as e:  # noqa: BLE001
+            if not _looks_locked(e):
+                raise
+
+    raise OutputLockedError(
+        f'Could not save "{out_path.name}" - it is open in another program '
+        f"(and so are the alternative names). Close it in your PDF viewer and "
+        f"run this drawing again."
+    )
+
+
 def write_annotated_pdf(src_pdf, document_report: DocumentReport,
                         out_dir, initials: str,
                         flatten: bool = False) -> Path:
@@ -59,8 +110,7 @@ def write_annotated_pdf(src_pdf, document_report: DocumentReport,
 
         # 4. Save the copy under the naming convention.
         out_name = output_name(src_pdf.name, document_report.is_clean, initials)
-        out_path = out_dir / out_name
-        doc.save(str(out_path), deflate=True, garbage=3)
+        out_path, save_note = _save_copy(doc, out_dir / out_name)
     finally:
         doc.close()
 
@@ -70,4 +120,5 @@ def write_annotated_pdf(src_pdf, document_report: DocumentReport,
 
     # Attach placement info for callers/tests that want it (non-persistent).
     write_annotated_pdf.last_placement = placement  # type: ignore[attr-defined]
+    write_annotated_pdf.last_save_note = save_note  # type: ignore[attr-defined]
     return out_path

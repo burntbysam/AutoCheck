@@ -365,3 +365,115 @@ publish N+1, click Update now.
 - `pip install -e .` then `autocheck check <path-or-zip> --initials SS --job corpus/job8601.yaml --out ./out`
 - `autocheck rules list` / `autocheck rules test` / `autocheck verify corpus/`
 - Tests: `pytest`
+
+## FIRST REAL PRODUCTION RUN (Sam, 61 drawings, job 8601, 2026-08-03)
+
+The 4-drawing corpus had been reporting **"3/4 passing"** for weeks. That number
+was hiding the only line that mattered: **`recall 0/1`** — the single drawing with
+known errors detected NONE of them. A whole-job run made it unmissable.
+**Lesson: a pass-rate over drawings is the wrong headline. Recall over KNOWN
+ERRORS is the headline.** `verify` printed both; I read the wrong one.
+
+Run: 61 documents → 35 clean, 2 FAIL, 24 NEEDS_REVIEW, 1 file lost to an error.
+
+**1. Windows cp1252 mojibake — every markup, every sheet, invisible on Linux.**
+The rule YAMLs are UTF-8 and every message contains an em dash; `Path.read_text()`
+with no `encoding=` uses the LOCALE encoding, which is cp1252 on a stock Windows
+box. Sam's PDFs read `BOM â€” Item number(s) 1 are missing`. Fixed in
+`rules/loader.py`, `reference/context.py`, `verify.py`, `pipeline.py`. The
+regression guard is STATIC and AST-based (`tests/test_encoding.py`): it fails on
+ANY `read_text`/`write_text`/`open` without an explicit encoding, so it pins the
+class, not the instance. A line-window regex version of that check produced both
+false negatives (the kwarg is routinely 13 lines below the paren) and false
+positives (`fitz.open`), which is why it parses the AST. It immediately found two
+more: `updater.py` and — a real bug — `launcher.py`'s console fallback stream,
+which would have raised on the first em dash and killed the self-test report,
+recreating the CI-run-#1 "zero output" failure. That stream is now
+`encoding="utf-8", errors="replace"`: a character we cannot render costs one "?",
+never the verdict.
+
+**2. Vector-only sheets received ZERO content checking.** `CONTAM-JOB`'s body scan
+was OFF by default (a deliberate v1.0 call to avoid false positives on legitimate
+cross-job part references), and on a vector-only sheet the title block does not
+exist as text — so the rule had nothing to look at and recorded "sheet not
+confidently readable". 11 of the 61 sheets were in this class, including 205-I.
+The engine was NOT the problem: it does run every rule on a low-confidence sheet
+and only downgrades the PASS. The rule simply had no data.
+Fix: `conditions.identity_tokens()` + a fallback scan that runs **only when the
+title block's identity fields could not be read**. That is not a relaxation of the
+false-positive rule, it is the same rule applied to the only available source.
+Three shapes carry a job code on these drawings: `8600-205-I` (drawing number),
+`CAL8600N071CG` (nVent tag), and a bare `8600`. The first two are unambiguous job
+positions; a BARE 4-digit token counts only if it is in the job's own numeric
+family, because the same shape matches alloy **3003** (aluminium, appears 3x on
+201-I) and the year **2026** (AutoCheck's OWN stamp date, on every sheet it has
+already touched). Measured: 3/3 on 205-I, 0 false positives on 201-I and 203-I.
+The family is derived from the job number's first digit — nothing is pinned to 8.
+
+**3. Tesseract's DEFAULT page-segmentation mode is wrong for drawings.** psm 3
+("fully automatic") assumes prose and found 1 of the 3 errors on 205-I. psm 11
+("sparse text, no particular order") describes an engineering drawing exactly and
+finds all 3. But psm 11 DROPS things psm 3 keeps, including the customer P.O.
+`$203726167` and most dimension callouts — neither is a superset, so `ocr_page`
+now runs both and merges by overlapping bbox (~3s/page vs 2.2s). OCR also reads
+hyphens as em dashes, so `8600—205—I` never matched the drawing-number pattern;
+dash variants are normalised. Without that the code is still caught, but only by
+the weak bare-token path — a foreign job OUTSIDE the family (7412-205-I) would be
+missed outright.
+
+**4. AutoCheck accused a correct drawing — the worst possible bug.** `8601-011-CF`
+was one of only two FAILs in the whole run: "Item number(s) 1 are missing from the
+sequence". Item 1 is plainly on the drawing (`1 · S · 12 · EA · FLEX CONNECTOR,
+1200MCM · 8601-202-I`). Line grouping is purely geometric, so a dimension callout
+`27"` printed out in the VIEW (x=892, nowhere near the BOM at x=1156) landed on
+the header's line and dragged its y1 from 562.94 to 568.08 — below row 1's y0 of
+564.89. The candidate filter `w.y0 > header.y1 - 1` then deleted row 1, and the
+sequence rule dutifully reported it missing. Fixed with `_header_bottom()`, which
+measures only the header LABEL words. The regression test rebuilds the exact
+measured geometry, and **it was verified to go red when the fix is reverted** —
+the first version of that test passed either way and was therefore worthless.
+
+**5. Sticky-note icons were drawn ON TOP of the text they flag.** A ~20pt opaque
+icon anchored at the box's top-left corner covered the "8" of 8600, the entire
+PROJECT NUMBER value, and the "CAL" of the tag. The designer could see something
+was wrong but not what. Icons now go beside the box (left, else right, else above,
+else below), clamped to the page.
+
+**6. A drawing was LOST because its previous output was open in a PDF viewer.**
+MuPDF surfaced it as `FzErrorSystem: code=2: cannot remove file ...: Permission
+denied` and the document was dropped. Now recognised and saved as `... (2).pdf`
+with a plain-language note, reported in its own run-summary section. Unrelated
+save failures still propagate.
+
+**7. FAB sheets — the LARGEST category — were not checked at all.** 13 of 61
+documents (~70 pages). The FAB item column (`ITEM NO`) was never extracted, so
+`row_no` was always None; combined with title-block rules scoped `templates:[main]`
+this is the "hollow PASS" recorded above. Now: the ITEM NO band is read (anchored
+on the `ITEM` header word, filtered to real item shapes so `27 3/8"` cannot
+masquerade as one), plus `rules/defs/fab.yaml` — FAB-JOB-POPULATED,
+FAB-DWGNO-POPULATED, FAB-PAGE-CALLOUT, FAB-ITEM-UNIQUE. `8601-141F` now returns
+**PASS with 7 rules run and 0 skipped**, so `expected/8601-141F REV 1.json` goes
+back to PASS — earned this time, not granted.
+- **FAB-ITEM-UNIQUE checks DUPLICATES ONLY, and that is deliberate.** The obvious
+  companion "no gaps" check would be WRONG: 141F is clean ground truth and it
+  skips CF.08, CF.11, CG.08, CG.17, CG.18, EA2.02, EA2.11, LS.09, LS.10. Gaps are
+  ordinary in FAB numbering. Adding a gap check would have manufactured false
+  accusations on a good drawing — the exact failure being fixed in item 4 above.
+  **The data said no; I did not add the rule I expected to add.**
+- A FAB set's last page is an empty continuation page (headers, no rows). Holding
+  it to "item numbers must be readable" was a false alarm, so the penalty applies
+  only to a page carrying a real BOM (`_FAB_MIN_BOM_ROWS = 5`). Its title-block
+  and page-callout rules still run, so the page is not unchecked.
+
+**8. New sheet types the corpus never had: CF, JB3, A1, and bare A.** The suffix
+parser handled them already (`[JOB#]-XXX-Y[Y[Y]]`); what did not was
+`_MAIN_SUFFIXES`, used as the template fallback for pages with no text at all. An
+unlisted suffix classifies UNKNOWN, which is safe (NEEDS_REVIEW either way) but
+skips the main title-block rules. **Add new suffixes here as they appear** — or
+decide, with Sam, whether "anything that is not F is the main template" is a safe
+universal rule.
+
+**Corpus now: 4/4 drawings, recall 1/1, 0 false positives** — the first time the
+known errors have ever been detected. The red-rectangle markup path, listed above
+as "unexercised — do not trust", is now exercised: three real `Square` annotations
+on a real drawing, visually confirmed to land on the right text.

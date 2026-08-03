@@ -5,6 +5,21 @@ Vector-only and raster pages have no trustworthy native text. We rasterize at 4x
 confidence, and convert the pixel boxes back to PDF points by dividing by the
 render scale. Every span is tagged ``source="ocr"`` with a fractional confidence
 so downstream layers can never mistake it for clean native text.
+
+**Two page-segmentation modes, unioned.** This is not belt-and-braces, it is
+required. Measured on the real corpus:
+
+  * psm 3 (default, "fully automatic") assumes a page of prose. On ``8601-205-I``
+    it found 1 of the 3 wrong-job "8600" tokens - the tool reported the one
+    drawing with known errors as having none.
+  * psm 11 ("sparse text, find as much as possible, no particular order")
+    describes an engineering drawing exactly: scattered labels, no paragraphs.
+    It finds all 3.
+  * But psm 11 drops things psm 3 keeps, including the customer P.O.
+    ``$203726167`` and most dimension callouts.
+
+Neither is a superset, so we run both and merge. On a sheet that is already
+NEEDS_REVIEW by definition, recall is worth more than the extra ~2s.
 """
 
 from __future__ import annotations
@@ -22,30 +37,50 @@ except Exception:  # pragma: no cover - environment guard
 
 from ..models import BBox, TextSpan
 
+# Sparse-text first: on a drawing it is the better reader, so when the two modes
+# disagree about the same spot its version wins.
+PSM_MODES = (11, 3)
 
-def ocr_page(page, scale: int = 4) -> list[TextSpan]:
-    """OCR ``page`` and return positioned ``TextSpan``s in PDF points.
+# OCR routinely reads a hyphen as an en/em dash or a minus sign. A drawing number
+# is "8600-205-I"; leaving the dash unnormalized means the drawing-number pattern
+# never matches and the contamination goes unreported.
+_DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 
-    ``scale`` is the PyMuPDF render matrix factor (4 ~= 288 dpi). Pixel boxes are
-    divided by ``scale`` to return to PDF coordinate space. Confidence is
-    tesseract's per-word conf / 100 (clamped to [0, 1]); words with conf < 0 (no
-    confidence / non-text) are dropped.
+
+def normalize_ocr_text(s: str) -> str:
+    """Fold OCR's dash variants down to a plain hyphen."""
+    return s.translate(_DASHES)
+
+
+def _overlaps(a: BBox, b: BBox) -> bool:
+    """Do two boxes cover substantially the same spot on the page?
+
+    Used to merge the two segmentation passes. Without this the same token is
+    reported twice at coordinates one point apart, and a single wrong job number
+    would count as two errors.
     """
-    if not _OCR_AVAILABLE:
-        return []
+    ix = min(a.x1, b.x1) - max(a.x0, b.x0)
+    iy = min(a.y1, b.y1) - max(a.y0, b.y0)
+    if ix <= 0 or iy <= 0:
+        return False
+    inter = ix * iy
+    smaller = min((a.x1 - a.x0) * (a.y1 - a.y0), (b.x1 - b.x0) * (b.y1 - b.y0))
+    return smaller > 0 and inter / smaller >= 0.5
 
+
+def _run(page, scale: int, psm: int) -> list[TextSpan]:
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-
     try:
-        data = pytesseract.image_to_data(img, output_type=Output.DICT)
+        data = pytesseract.image_to_data(
+            img, output_type=Output.DICT, config=f"--psm {psm}"
+        )
     except Exception:  # pragma: no cover - tesseract binary missing/broken
         return []
 
     spans: list[TextSpan] = []
-    n = len(data["text"])
-    for i in range(n):
-        text = (data["text"][i] or "").strip()
+    for i in range(len(data["text"])):
+        text = normalize_ocr_text((data["text"][i] or "").strip())
         if not text:
             continue
         try:
@@ -69,3 +104,34 @@ def ocr_page(page, scale: int = 4) -> list[TextSpan]:
             )
         )
     return spans
+
+
+def ocr_page(page, scale: int = 4, modes: tuple[int, ...] = PSM_MODES) -> list[TextSpan]:
+    """OCR ``page`` in every mode in ``modes`` and return merged ``TextSpan``s.
+
+    ``scale`` is the PyMuPDF render matrix factor (4 ~= 288 dpi). Pixel boxes are
+    divided by ``scale`` to return to PDF coordinate space. Confidence is
+    tesseract's per-word conf / 100.
+
+    Spans covering the same spot are merged rather than repeated, so a token both
+    passes read yields one span, not two near-identical ones.
+    """
+    if not _OCR_AVAILABLE:
+        return []
+
+    merged: list[TextSpan] = []
+    for psm in modes:
+        for span in _run(page, scale, psm):
+            dup = next((m for m in merged
+                        if m.text == span.text and _overlaps(m.bbox, span.bbox)), None)
+            if dup is None:
+                # A different reading of the same spot (e.g. "8600-205-=|" vs
+                # "8600-205-|"). The earlier mode is the better reader for
+                # drawings, so keep it and drop this one.
+                near = next((m for m in merged if _overlaps(m.bbox, span.bbox)), None)
+                if near is not None:
+                    continue
+                merged.append(span)
+            elif span.confidence > dup.confidence:
+                merged[merged.index(dup)] = span
+    return merged

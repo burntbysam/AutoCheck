@@ -1,0 +1,58 @@
+# Intrinsic — FAB template (QR-4.04.16 Rev 4(b)), the "F" sheets.
+#
+# Why this file exists: the FAB sheets were the largest single category in the
+# first real production run (13 documents, ~70 pages of 61 drawings) and NOT ONE
+# of them was substantively checked. The main-template title-block rules are
+# scoped `templates: [main]` so none applied, and the BOM sequence rule examined
+# zero rows because FAB item numbers are alphanumeric. A sheet came back green
+# having had nothing verified.
+#
+# These rules are scoped to the FAB form's own fields, which the extractor does
+# read reliably: Job Number, Drawing Number and the "Page X of Y" callout.
+rules:
+  - id: FAB-JOB-POPULATED
+    title: Job number populated
+    rule_class: intrinsic
+    templates: ["fab"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: job_number
+      message: 'BILL OF MATERIAL — The Job Number field is {found}. Fill in the job number.'
+      missing_message: 'BILL OF MATERIAL — Could not locate the Job Number field. Verify it by hand.'
+
+  - id: FAB-DWGNO-POPULATED
+    title: Drawing number populated
+    rule_class: intrinsic
+    templates: ["fab"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: drawing_number
+      message: 'BILL OF MATERIAL — The Drawing Number field is {found}. Fill in the drawing number.'
+      missing_message: 'BILL OF MATERIAL — Could not locate the Drawing Number field. Verify it by hand.'
+
+  - id: FAB-PAGE-CALLOUT
+    title: Page X of Y callout populated
+    rule_class: intrinsic
+    templates: ["fab"]
+    regions: ["title_block"]
+    check: field_populated
+    params:
+      field: sheet_of
+      message: 'BILL OF MATERIAL — The page callout is {found}. It must read "Page X of Y".'
+      missing_message: 'BILL OF MATERIAL — Could not locate the "Page X of Y" callout. Verify it by hand.'
+
+  # DUPLICATES ONLY - see fab_item_numbers_unique(). Gaps are normal in FAB
+  # numbering (8601-141F, a clean drawing, skips CF.08, CF.11, CG.08, EA2.02 and
+  # LS.09) so a gap check would flag a good drawing.
+  - id: FAB-ITEM-UNIQUE
+    title: Bill of material item numbers are unique
+    rule_class: intrinsic
+    templates: ["fab"]
+    regions: ["bom"]
+    check: fab_item_numbers_unique
+    params:
+      cell: item_no
+      message: 'BILL OF MATERIAL — Item number problem.'
+      message_dup: 'BILL OF MATERIAL — Item number {found} is used more than once. Each item number must appear once.'

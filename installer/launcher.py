@@ -84,7 +84,14 @@ def _ensure_console() -> None:
             stream = None
             for target in (("CONOUT$",) if os.name == "nt" else ()) + (os.devnull,):
                 try:
-                    stream = open(target, "w", buffering=1)
+                    # encoding + errors are BOTH deliberate. The self-test prints
+                    # rule messages, which contain em dashes; a cp1252 console
+                    # stream would raise on the first one and kill the report -
+                    # the exact "self-test produced zero output" failure from CI
+                    # run #1. errors="replace" means a character we cannot render
+                    # costs one "?", never the verdict.
+                    stream = open(target, "w", buffering=1,
+                                  encoding="utf-8", errors="replace")
                     break
                 except Exception:  # noqa: BLE001
                     continue

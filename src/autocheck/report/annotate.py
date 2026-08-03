@@ -29,6 +29,38 @@ PAD_Y = 1.0
 # Page-level note anchor for bbox-less findings (top-left, inside the margin).
 _PAGE_NOTE_ANCHOR = (24.0, 24.0)
 
+# A sticky-note icon is about 20pt square and OPAQUE. Anchoring it at the box's
+# top-left corner (the obvious choice) parks it squarely on top of the very text
+# the box is drawing attention to: on 8601-205-I it hid the "8" of 8600, the
+# whole PROJECT NUMBER value, and the "CAL" of the tag. Put it beside the box.
+_ICON = 20.0
+_ICON_GAP = 3.0
+
+
+def _note_origin_beside(page: "fitz.Page", rect: "fitz.Rect") -> tuple[float, float]:
+    """Top-left origin for a note icon placed clear of ``rect``.
+
+    Preference order: left of the box, right of it, above it, below it. The
+    designer must be able to read the flagged text with the note in place.
+    """
+    w, h = page.rect.width, page.rect.height
+    margin = 2.0
+
+    left = rect.x0 - _ICON - _ICON_GAP
+    if left >= margin:
+        return (left, max(margin, min(rect.y0, h - _ICON - margin)))
+
+    right = rect.x1 + _ICON_GAP
+    if right + _ICON <= w - margin:
+        return (right, max(margin, min(rect.y0, h - _ICON - margin)))
+
+    above = rect.y0 - _ICON - _ICON_GAP
+    if above >= margin:
+        return (max(margin, min(rect.x0, w - _ICON - margin)), above)
+
+    below = min(rect.y1 + _ICON_GAP, h - _ICON - margin)
+    return (max(margin, min(rect.x0, w - _ICON - margin)), max(margin, below))
+
 
 def _body_text(finding: Finding) -> str:
     """Plain shop-language note body built from the finding."""
@@ -81,10 +113,10 @@ def annotate_finding(page: "fitz.Page", finding: Finding,
     rect_annot.set_info(title="AutoCheck", content=finding.title)
     rect_annot.update()
 
-    # Sticky-note comment at the top-left corner of the box. A different icon
+    # Sticky-note comment BESIDE the box, never on top of it. A different icon
     # for NEEDS_REVIEW keeps it visually distinct from a hard FAIL.
     icon = "Note" if is_review else "Comment"
-    text_annot = page.add_text_annot((rect.x0, rect.y0), body, icon=icon)
+    text_annot = page.add_text_annot(_note_origin_beside(page, rect), body, icon=icon)
     text_annot.set_colors(stroke=RED)
     text_annot.set_info(title="AutoCheck", content=body)
     text_annot.update()

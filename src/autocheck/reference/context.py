@@ -25,7 +25,9 @@ def load_job_context(path: str | Path | None) -> JobContext:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Job context file not found: {p}")
-    data = yaml.safe_load(p.read_text()) or {}
+    # Explicit encoding: a job file may carry a customer name with an accent or a
+    # typographic dash, and the locale default is cp1252 on Windows.
+    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"Job context YAML must be a mapping, got {type(data).__name__}")
     # Only pass through recognized fields; ignore comments/extras gracefully.

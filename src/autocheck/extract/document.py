@@ -49,6 +49,11 @@ def _native_text_spans(page) -> list[TextSpan]:
     return spans
 
 
+# A FAB page with fewer rows than this is an empty continuation page (headers
+# only), not a BOM we failed to read. 141F page 6 is exactly that.
+_FAB_MIN_BOM_ROWS = 5
+
+
 def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
     """Build the ``Sheet`` for a single already-open ``fitz`` page."""
     filename = pdf_path.rsplit("/", 1)[-1]
@@ -93,15 +98,23 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
                 notes.append("title block not located on a recognized template "
                              "- verify manually")
 
-            # The FAB BOM extractor is heuristic: item numbers are alphanumeric so
-            # row_no is never parsed, which makes the BOM item-sequence rule a
-            # no-op on these sheets. Do not report full confidence for a BOM we
-            # cannot actually sequence-check.
+            # FAB item numbers are alphanumeric ("A.0100"), so ``row_no`` stays
+            # None by design and the MAIN sequence rule cannot apply. What matters
+            # is whether the ITEM NO column was actually READ - if it was not, the
+            # FAB item rule examines nothing and the sheet has not been checked.
             if template is TemplateFamily.FAB and is_bom_sheet:
-                if not any(r.row_no is not None for r in sheet.bom_rows):
+                items = [r for r in sheet.bom_rows
+                         if (c := r.cells.get("item_no")) and (c.value or "").strip()]
+                # A multi-page FAB set ends with an empty continuation page:
+                # column headers, no data rows (141F page 6). "Item numbers not
+                # read" is not a finding when there is no BOM to read - the page
+                # is still checked by the title-block and page-callout rules.
+                # Only a page carrying a real BOM is held to this.
+                if len(sheet.bom_rows) >= _FAB_MIN_BOM_ROWS \
+                        and len(items) < 0.5 * len(sheet.bom_rows):
                     sheet.extraction_confidence = min(sheet.extraction_confidence, 0.5)
-                    notes.append("fab BOM rows not sequence-checkable "
-                                 "(no parsable item numbers) - verify manually")
+                    notes.append(f"fab BOM item numbers not read on most rows "
+                                 f"({len(items)}/{len(sheet.bom_rows)}) - verify manually")
     else:
         # Vector-only or raster: the vector-text trap. OCR and force review.
         sheet.text_spans = ocr_page(page)

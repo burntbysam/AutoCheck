@@ -1,0 +1,365 @@
+"""Regressions from the first real production run (61 drawings, job 8601).
+
+Everything here was found by Sam running the shipped Windows build against a
+whole job, not by the corpus. The corpus had been reporting "3/4 passing" for
+weeks while the one drawing with known errors detected NONE of them.
+"""
+
+import fitz
+import pytest
+
+from autocheck.extract.ocr import normalize_ocr_text
+from autocheck.report.annotate import _note_origin_beside, _ICON
+from autocheck.report.writer import _looks_locked, _save_copy
+from autocheck.rules.conditions import identity_tokens
+
+
+# --------------------------------------------------------------------------- #
+# Contamination identity tokens (the vector-only sheets got NO content check)
+# --------------------------------------------------------------------------- #
+class TestIdentityTokens:
+    """8601-205-I carries "8600" three times where it should read "8601"."""
+
+    def _codes(self, text, job="8601"):
+        return [c for _kind, c, _off in identity_tokens(text, job)]
+
+    def test_finds_a_foreign_drawing_number(self):
+        assert self._codes("8600-205-I") == ["8600"]
+
+    def test_finds_a_foreign_code_in_a_cal_tag(self):
+        assert self._codes("CAL8600N071CG,") == ["8600"]
+
+    def test_finds_a_bare_foreign_job_code(self):
+        assert self._codes("8600") == ["8600"]
+
+    def test_the_sheets_own_correct_job_is_still_reported_for_comparison(self):
+        # identity_tokens reports codes; the caller filters out == job.
+        assert self._codes("8601-205-I") == ["8601"]
+
+    def test_a_material_alloy_is_not_a_job_number(self):
+        """3003 is an aluminium alloy and appears three times on 8601-201-I.
+        A naive 'any 4-digit token' rule flags it and cries wolf."""
+        assert self._codes("3003,") == []
+
+    def test_autochecks_own_stamp_date_is_not_a_job_number(self):
+        """Every sheet AutoCheck has already stamped carries a 4-digit year."""
+        assert self._codes("07/20/2026") == []
+        assert self._codes("5/21/26") == []
+
+    def test_a_dimension_is_not_a_job_number(self):
+        assert self._codes("0.375") == []
+        assert self._codes("1100182") == []
+
+    def test_ocr_dash_variants_are_recognised_as_a_drawing_number(self):
+        """Tesseract reads the hyphens in 8600-205-I as em dashes.
+
+        Unnormalised, the code is still caught - but only by the weak
+        bare-token path, which means the note calls it a "job number" and the
+        catch depends entirely on it being in the job's numeric family. A
+        foreign job outside the family (say 7412-205-I) would be missed
+        outright. Normalising restores the strong drawing-number context.
+        """
+        raw = "8600—205—I"
+        assert [k for k, _c, _o in identity_tokens(raw, "8601")] == ["job number"]
+        assert [k for k, _c, _o in identity_tokens(normalize_ocr_text(raw), "8601")] \
+            == ["drawing number"]
+        # The case that only works once dashes are normalised:
+        assert self._codes("7412—205—I") == []
+        assert self._codes(normalize_ocr_text("7412—205—I")) == ["7412"]
+
+    def test_job_family_follows_the_job_number_not_a_hardcoded_8(self):
+        """A 9xxx job must get the same treatment; nothing is pinned to 8."""
+        assert self._codes("9500", job="9501") == ["9500"]
+        assert self._codes("3003", job="9501") == []
+
+
+# --------------------------------------------------------------------------- #
+# Note icons must not cover the text they flag
+# --------------------------------------------------------------------------- #
+class TestNotePlacement:
+    def _page(self, w=1224, h=792):
+        doc = fitz.open()
+        return doc.new_page(width=w, height=h)
+
+    def test_icon_sits_clear_of_the_box(self):
+        page = self._page()
+        box = fitz.Rect(600, 550, 700, 565)
+        x, y = _note_origin_beside(page, box)
+        icon = fitz.Rect(x, y, x + _ICON, y + _ICON)
+        assert not icon.intersects(box), "note icon covers the flagged text"
+
+    def test_icon_stays_on_the_page_when_the_box_hugs_the_left_edge(self):
+        page = self._page()
+        box = fitz.Rect(1, 550, 60, 565)
+        x, y = _note_origin_beside(page, box)
+        icon = fitz.Rect(x, y, x + _ICON, y + _ICON)
+        assert page.rect.contains(icon)
+        assert not icon.intersects(box)
+
+    def test_icon_stays_on_the_page_when_the_box_spans_the_full_width(self):
+        page = self._page()
+        box = fitz.Rect(1, 400, 1223, 420)
+        x, y = _note_origin_beside(page, box)
+        icon = fitz.Rect(x, y, x + _ICON, y + _ICON)
+        assert page.rect.contains(icon)
+        assert not icon.intersects(box)
+
+    def test_icon_stays_on_the_page_for_a_box_in_the_bottom_right_corner(self):
+        page = self._page()
+        box = fitz.Rect(1150, 750, 1220, 788)
+        x, y = _note_origin_beside(page, box)
+        icon = fitz.Rect(x, y, x + _ICON, y + _ICON)
+        assert page.rect.contains(icon)
+
+
+# --------------------------------------------------------------------------- #
+# A drawing must not be lost because its previous output is open in a viewer
+# --------------------------------------------------------------------------- #
+class _FzErrorSystem(RuntimeError):
+    """Stands in for MuPDF's error type, which is what Windows surfaces."""
+
+
+class TestLockedOutput:
+    def test_recognises_the_windows_lock_message(self):
+        assert _looks_locked(_FzErrorSystem(
+            r"code=2: cannot remove file 'C:\Users\x\out.pdf': Permission denied"))
+        assert _looks_locked(_FzErrorSystem(
+            "The process cannot access the file because it is being used by "
+            "another process"))
+        assert _looks_locked(PermissionError(13, "Permission denied"))
+
+    def test_does_not_mistake_a_real_failure_for_a_lock(self):
+        assert not _looks_locked(RuntimeError("cannot open broken document"))
+
+    def test_saves_under_the_next_free_name_instead_of_losing_the_drawing(self, tmp_path):
+        doc = fitz.open()
+        doc.new_page()
+        target = tmp_path / "out.pdf"
+        real = doc.save
+
+        def flaky(path, **kw):
+            if str(path) == str(target):
+                raise _FzErrorSystem(
+                    f"code=2: cannot remove file '{path}': Permission denied")
+            return real(path, **kw)
+
+        doc.save = flaky
+        path, note = _save_copy(doc, target)
+        assert path.name == "out (2).pdf"
+        assert path.exists()
+        assert note and "open in another program" in note
+
+    def test_an_unrelated_save_failure_is_not_swallowed(self, tmp_path):
+        doc = fitz.open()
+        doc.new_page()
+
+        def boom(path, **kw):
+            raise RuntimeError("disk on fire")
+
+        doc.save = boom
+        with pytest.raises(RuntimeError, match="disk on fire"):
+            _save_copy(doc, tmp_path / "z.pdf")
+
+    def test_a_normal_save_reports_no_note(self, tmp_path):
+        doc = fitz.open()
+        doc.new_page()
+        path, note = _save_copy(doc, tmp_path / "fine.pdf")
+        assert path.name == "fine.pdf" and note is None
+
+
+# --------------------------------------------------------------------------- #
+# BOM row 1 must not be swallowed by a stray label on the header line
+# --------------------------------------------------------------------------- #
+class TestBomFirstRow:
+    """The worst kind of bug: AutoCheck accusing a correct drawing.
+
+    On 8601-011-CF a dimension callout ("27\"") printed beside the BOM was
+    grouped onto the header line by pure geometry. That dragged the header's
+    bottom edge below the first data row, so BOM row 1 was never read, and
+    IC-BOM-ITEM-SEQ reported "Item number(s) 1 are missing from the sequence"
+    on a drawing where item 1 is plainly present. It was one of only two FAILs
+    in the entire 61-drawing production run, and it was wrong.
+    """
+
+    # Coordinates measured off the real 8601-011-CF, so the fixture reproduces
+    # the actual failure rather than an imagined one:
+    #   header labels  y0=556.97  y1=562.94   (6pt)
+    #   stray '27"'    y0=552.01  y1=568.08   (16pt tall, x=892, out in the view)
+    #   BOM row 1      y0=564.89  y1=570.86
+    # The stray overlaps the header vertically, so line grouping absorbs it and
+    # the line's y1 (568.08) lands BELOW row 1's y0 (564.89).
+    _COLS = (1159.76, 1175.24, 1197.92, 1221.08, 1331.60, 1470.68)
+
+    def _sheet_pdf(self, tmp_path, stray: bool):
+        doc = fitz.open()
+        page = doc.new_page(width=1584, height=1224)
+        for x, t in zip(self._COLS,
+                        ("#", "A/S/M", "QTY.", "U/M", "DESCRIPTION",
+                         "DWG. or PART No.")):
+            page.insert_text((x, 561.8), t, fontsize=6)
+        if stray:
+            page.insert_text((892.04, 564.8), '27"', fontsize=16)
+        rows = [
+            ("1", "S", "12", "EA", "FLEX CONNECTOR, 1200MCM", "8601-202-I"),
+            ("2", "S", "24", "EA", "BOLT,HH,SS,1/2-13X4-1/4", "CAL95005256"),
+            ("3", "S", "18", "EA", "BOLT,HH,SS,1/2-13X2-1/2", "CAL95005235"),
+        ]
+        for i, r in enumerate(rows):
+            for x, t in zip(self._COLS, r):
+                page.insert_text((x, 569.7 + i * 8), t, fontsize=6)
+        p = tmp_path / f"bom_{'stray' if stray else 'clean'}.pdf"
+        doc.save(str(p))
+        doc.close()
+        return p
+
+    def test_the_fixture_reproduces_the_real_geometry(self, tmp_path):
+        """Guard the guard: if the stray no longer lands on the header line,
+        these tests stop testing anything and would quietly pass forever."""
+        from autocheck.extract.bom import (_find_main_header, _header_bottom,
+                                           group_lines, load_words)
+        doc = fitz.open(self._sheet_pdf(tmp_path, stray=True))
+        try:
+            header = _find_main_header(group_lines(load_words(doc[0])))
+            assert any(w.text == '27"' for w in header.words), \
+                "the stray label did not join the header line"
+            assert _header_bottom(header) < header.y1, \
+                "the stray label did not inflate the header line's bottom edge"
+        finally:
+            doc.close()
+
+    def _rows(self, path):
+        from autocheck.extract.bom import extract_main_bom
+        doc = fitz.open(path)
+        try:
+            return extract_main_bom(doc[0])
+        finally:
+            doc.close()
+
+    def test_reads_row_one_without_a_stray_label(self, tmp_path):
+        rows = self._rows(self._sheet_pdf(tmp_path, stray=False))
+        assert [r.row_no for r in rows][:3] == [1, 2, 3]
+
+    def test_reads_row_one_despite_a_stray_label_on_the_header_line(self, tmp_path):
+        rows = self._rows(self._sheet_pdf(tmp_path, stray=True))
+        assert [r.row_no for r in rows][:3] == [1, 2, 3], (
+            "BOM row 1 was swallowed by a drawing label sharing the header's line"
+        )
+
+    def test_the_sequence_rule_does_not_cry_wolf(self, tmp_path):
+        """End to end: no 'item 1 is missing' on a drawing that has item 1."""
+        from autocheck.extract.bom import extract_main_bom
+        from autocheck.models import Sheet, TemplateFamily, TextLayer
+        from autocheck.rules.conditions import bom_item_sequence
+
+        doc = fitz.open(self._sheet_pdf(tmp_path, stray=True))
+        rows = extract_main_bom(doc[0])
+        doc.close()
+        sheet = Sheet(source_path="synthetic.pdf", page_no=0, sheet_type="CF",
+                      template=TemplateFamily.MAIN,
+                      text_layer=TextLayer.NATIVE_TEXT, bom_rows=rows)
+        res = bom_item_sequence(sheet, None, {"_rule_id": "IC-BOM-ITEM-SEQ",
+                                              "message": "x"}, None)
+        assert res.findings == [], f"false positive: {[f.message for f in res.findings]}"
+
+
+# --------------------------------------------------------------------------- #
+# FAB sheets: the largest category in the real run, previously unchecked
+# --------------------------------------------------------------------------- #
+FAB = "corpus/known_good/8601-141F REV 1.pdf"
+
+
+class TestFabSheets:
+    """13 of the 61 drawings were FAB. Not one was substantively checked."""
+
+    def test_the_item_number_column_is_read(self):
+        from autocheck.extract.document import extract_document
+        sheets = extract_document(FAB)
+        page1 = sheets[0]
+        items = [r.cells["item_no"].value for r in page1.bom_rows
+                 if "item_no" in r.cells]
+        assert len(items) > 30, f"only {len(items)} item numbers read"
+        assert "A.0100" in items and "A.0110" in items
+
+    def test_a_dimension_does_not_masquerade_as_an_item_number(self):
+        """'27 3/8\"' sits at the item column's edge and used to be captured."""
+        from autocheck.extract.document import extract_document
+        for sheet in extract_document(FAB):
+            for row in sheet.bom_rows:
+                cell = row.cells.get("item_no")
+                if cell and cell.value:
+                    assert '"' not in cell.value, f"not an item number: {cell.value}"
+
+    def test_duplicate_item_numbers_are_flagged(self):
+        from autocheck.models import (BomRow, Cell, Sheet, TemplateFamily,
+                                      TextLayer)
+        from autocheck.rules.conditions import fab_item_numbers_unique
+
+        def row(v):
+            return BomRow(row_no=None, cells={"item_no": Cell(value=v, confidence=1.0)})
+
+        sheet = Sheet(source_path="x.pdf", page_no=0, sheet_type="F",
+                      template=TemplateFamily.FAB, text_layer=TextLayer.NATIVE_TEXT,
+                      bom_rows=[row("A.0100"), row("A.0101"), row("A.0100")])
+        res = fab_item_numbers_unique(
+            sheet, None, {"_rule_id": "FAB-ITEM-UNIQUE", "message": "dup {found}"}, None)
+        assert len(res.findings) == 1
+        assert res.findings[0].found == "A.0100"
+
+    def test_gaps_are_NOT_flagged(self):
+        """8601-141F is clean and skips CF.08, CF.11, CG.08, EA2.02, LS.09.
+        Flagging gaps would accuse a good drawing - the exact failure this
+        release fixes on the MAIN template."""
+        from autocheck.models import (BomRow, Cell, Sheet, TemplateFamily,
+                                      TextLayer)
+        from autocheck.rules.conditions import fab_item_numbers_unique
+
+        def row(v):
+            return BomRow(row_no=None, cells={"item_no": Cell(value=v, confidence=1.0)})
+
+        sheet = Sheet(source_path="x.pdf", page_no=0, sheet_type="F",
+                      template=TemplateFamily.FAB, text_layer=TextLayer.NATIVE_TEXT,
+                      bom_rows=[row("CF.07"), row("CF.09"), row("CF.10"), row("CF.12")])
+        res = fab_item_numbers_unique(
+            sheet, None, {"_rule_id": "FAB-ITEM-UNIQUE", "message": "x"}, None)
+        assert res.findings == []
+
+    def test_assembly_headers_may_repeat(self):
+        """Bare group titles ("A", "JB2") are not item numbers."""
+        from autocheck.models import (BomRow, Cell, Sheet, TemplateFamily,
+                                      TextLayer)
+        from autocheck.rules.conditions import fab_item_numbers_unique
+
+        def row(v):
+            return BomRow(row_no=None, cells={"item_no": Cell(value=v, confidence=1.0)})
+
+        sheet = Sheet(source_path="x.pdf", page_no=0, sheet_type="F",
+                      template=TemplateFamily.FAB, text_layer=TextLayer.NATIVE_TEXT,
+                      bom_rows=[row("A"), row("A"), row("JB2")])
+        res = fab_item_numbers_unique(
+            sheet, None, {"_rule_id": "FAB-ITEM-UNIQUE", "message": "x"}, None)
+        assert res.findings == []
+
+    def test_a_fab_pass_is_earned_by_rules_that_actually_ran(self):
+        """The lesson from the hollow PASS: count rules that substantively ran,
+        not sheets that came back green."""
+        from autocheck.extract.document import extract_document
+        from autocheck.models import Status
+        from autocheck.reference.context import load_job_context
+        from autocheck.rules.engine import evaluate_document
+        from autocheck.rules.loader import load_rules
+
+        report = evaluate_document(extract_document(FAB),
+                                   load_job_context("corpus/job8601.yaml"),
+                                   load_rules())
+        assert report.is_clean, "141F is clean ground truth"
+
+        substantive = {o.rule_id for p in report.page_reports for o in p.outcomes
+                       if o.status is Status.PASS and o.skipped_reason is None}
+        for rule_id in ("FAB-JOB-POPULATED", "FAB-DWGNO-POPULATED",
+                        "FAB-PAGE-CALLOUT", "FAB-ITEM-UNIQUE",
+                        "IC-SHEET-COUNT", "CONTAM-JOB"):
+            assert rule_id in substantive, f"{rule_id} did not actually run"
+
+        skipped = {o.rule_id for p in report.page_reports for o in p.outcomes
+                   if o.skipped_reason and o.finding is not None}
+        assert not skipped, f"checks not performed: {skipped}"
