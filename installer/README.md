@@ -50,6 +50,13 @@ own self-test before it is allowed to replace the working copy. If either check
 fails, the update is discarded and your current version is left untouched. This
 matters: a broken build could otherwise report every drawing as CLEAN.
 
+**Where you keep AutoCheck.exe matters for updates.** Put it in a plain local
+folder — `C:\AutoCheck` is ideal. Updating replaces the program file, and a
+**OneDrive-synced folder (including a synced Desktop) can hold that file open
+while it uploads it**, which stops the new version going in. AutoCheck detects
+this and says so if an update fails, but a local folder avoids it entirely.
+Network drives have the same problem.
+
 **Pointing updates at a network share** (no GitHub access needed on the floor):
 put `AutoCheck.exe` and a `latest.json` on a share and set an environment
 variable:

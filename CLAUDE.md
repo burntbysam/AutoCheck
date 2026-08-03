@@ -639,3 +639,39 @@ reader would conclude contamination had not been checked, the exact opposite of
 the truth. Both sections now carry per-rule SHEET COUNTS:
 `+ CONTAM-JOB (on 15 sheets)` alongside
 `! CONTAM-JOB on 6 sheets (sheet not confidently readable)`.
+
+### The update log from the shop PC — round 2 (Sam, 2026-08-03)
+
+The log arrived and it was decisive, precisely because it stopped where it did:
+
+```
+AutoCheck update helper Mon 08/03/2026 13:33:42.70
+  new    = C:\Users\E3051350\AppData\Local\Temp\autocheck-update-743jm7xp\AutoCheck.exe
+  target = C:\Users\E3051350\OneDrive - nVent Management Company\Desktop\AutoCheck.exe
+```
+
+Three header lines and NOTHING ELSE. The very next statement was the
+`tasklist` poll. **`tasklist` can block indefinitely on a locked-down corporate
+machine** (AV/EDR hooks intercept process enumeration), and when it does the
+helper sits there forever while the app has already told the user the update was
+installed. Every other explanation predicts at least one more log line.
+
+Fix: **the process poll is gone entirely.** It was only ever cosmetic — renaming
+a RUNNING exe is allowed, so the swap never needed the app to have exited. A
+fixed `ping -n 4` pause replaces it. **Anything optional that can hang has to
+go.** Every step now logs before it acts, so the next log says exactly where it
+stopped rather than only that it started.
+
+**The second thing the log revealed is environmental and would have cost hours
+to guess: the exe runs from a OneDrive-synced Desktop.** A synced folder is
+hostile to swapping a 130 MB executable — OneDrive can hold the file open while
+it uploads, Files On-Demand can turn it into a placeholder, and every swap
+re-uploads the whole binary. `running_location_advice()` now detects OneDrive
+(and UNC paths) and names it as the likely cause instead of offering generic
+"could not be replaced" advice; the README says to keep AutoCheck.exe in a plain
+local folder such as `C:\AutoCheck`.
+
+**Lesson about the diagnostics themselves:** the previous round's fix added the
+log, and the log is the only reason this was solvable at all. It converted "the
+updater does not work" into "it stops at line four". Logging every step BEFORE
+acting, not after, is what made the gap visible.

@@ -181,8 +181,11 @@ def update_log_path() -> Path:
     return Path(tempfile.gettempdir()) / UPDATE_LOG
 
 
-def _windows_swap_script(new: Path, target: Path, pid: int) -> Path:
+def _windows_swap_script(new: Path, target: Path, pid: int = 0) -> Path:
     """A running .exe cannot overwrite itself; hand the swap to a helper.
+
+    ``pid`` is accepted but NO LONGER USED. Waiting on the process was the one
+    part of this that could hang, and it did — see the wait comment below.
 
     The first version of this reported "update installed", then left the user on
     the old build with nothing relaunched and no explanation. Five separate
@@ -226,28 +229,34 @@ def _windows_swap_script(new: Path, target: Path, pid: int) -> Path:
         'echo   new    = %NEW%>> "%LOG%"\r\n'
         'echo   target = %TGT%>> "%LOG%"\r\n'
         "\r\n"
-        "rem --- Wait (bounded) for the old process to go, so we do not end up\r\n"
-        "rem --- with two windows. The swap below does NOT depend on this.\r\n"
-        "set /a tries=0\r\n"
-        ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul\r\n'
-        "if errorlevel 1 goto gone\r\n"
-        "set /a tries+=1\r\n"
-        "if %tries% GEQ 30 (\r\n"
-        f'  echo   note: process {pid} still running; continuing anyway>> "%LOG%"\r\n'
-        "  goto gone\r\n"
+        "rem --- Give the app a moment to close, then get on with it.\r\n"
+        "rem ---\r\n"
+        "rem --- There is deliberately NO process polling here. The previous\r\n"
+        "rem --- version polled tasklist in a loop, and the log from Sam's PC\r\n"
+        "rem --- stops dead at exactly this point: three header lines and\r\n"
+        "rem --- nothing more, forever. tasklist can block indefinitely on a\r\n"
+        "rem --- locked-down corporate machine (AV/EDR hooks), and the helper\r\n"
+        "rem --- sat there while the user was told the update had installed.\r\n"
+        "rem --- The wait was only ever cosmetic - renaming a RUNNING exe is\r\n"
+        "rem --- allowed, so the swap below does not need the app to be gone.\r\n"
+        "rem --- Anything optional that can hang has to go.\r\n"
+        "ping -n 4 127.0.0.1 >nul 2>&1\r\n"
+        'echo   waited for the app to close>> "%LOG%"\r\n'
+        "\r\n"
+        'if not exist "%NEW%" (\r\n'
+        '  echo   FAILED: the downloaded file is no longer there>> "%LOG%"\r\n'
+        "  goto fail\r\n"
         ")\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        "goto wait\r\n"
-        ":gone\r\n"
         "\r\n"
         "rem --- Renaming a RUNNING exe is allowed; overwriting one is not.\r\n"
         'if exist "%OLD%" del /f /q "%OLD%" >nul 2>&1\r\n'
+        'echo   moving the old program aside>> "%LOG%"\r\n'
         'move /y "%TGT%" "%OLD%" >> "%LOG%" 2>&1\r\n'
         "if errorlevel 1 (\r\n"
         '  echo   FAILED: could not move the old program aside>> "%LOG%"\r\n'
         "  goto fail\r\n"
         ")\r\n"
+        'echo   installing the new program>> "%LOG%"\r\n'
         'move /y "%NEW%" "%TGT%" >> "%LOG%" 2>&1\r\n'
         "if errorlevel 1 (\r\n"
         '  echo   FAILED: could not put the new program in place; rolling back>> "%LOG%"\r\n'
@@ -324,10 +333,44 @@ def check_pending_update() -> str | None:
         f"AutoCheck tried to install {data.get('version', '?')} "
         f"(build {expected}) but is still running build {build_id()}. "
         f"Your existing version is unchanged and safe to use.\n\n"
-        f"This usually means the program file could not be replaced — most "
-        f"often because it is in a folder you cannot write to, or a copy was "
-        f"still open. Downloading AutoCheck.exe again by hand always works."
+        f"{running_location_advice()}"
+        f"Downloading AutoCheck.exe again by hand always works."
         f"{detail}"
+    )
+
+
+def running_location_advice() -> str:
+    """Plain-language warning when AutoCheck is somewhere updates struggle.
+
+    Sam's copy lives on a OneDrive-synced Desktop
+    (``C:\\Users\\...\\OneDrive - nVent Management Company\\Desktop``). A synced
+    folder is genuinely hostile to swapping a 130 MB executable: OneDrive can
+    hold the file open while it uploads, Files On-Demand can turn it into a
+    placeholder, and every swap uploads the whole binary again.
+    """
+    # Inspect the raw string, not Path(...).resolve(): resolve() touches the
+    # filesystem, and a Windows path cannot be split by a POSIX Path at all,
+    # which silently turned this advice off under test.
+    exe = str(sys.executable or "")
+    if not exe:
+        return ""
+    cut = max(exe.rfind("\\"), exe.rfind("/"))
+    where = exe[:cut] if cut > 0 else exe
+    low = where.lower()
+    if "onedrive" in low or where.startswith("\\\\"):
+        kind = "a OneDrive folder" if "onedrive" in low else "a network location"
+        return (
+            f"AutoCheck is running from {kind}:\n{where}\n\n"
+            f"That is very likely the reason. A synced or network folder can "
+            f"hold the program file open while it copies it, which stops the "
+            f"new version replacing the old one. Moving AutoCheck.exe to a "
+            f"plain local folder — for example C:\\AutoCheck — makes updates "
+            f"reliable.\n\n"
+        )
+    return (
+        "This usually means the program file could not be replaced — most "
+        "often because it is in a folder you cannot write to, or a copy was "
+        "still open.\n\n"
     )
 
 

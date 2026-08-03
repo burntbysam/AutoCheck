@@ -223,12 +223,33 @@ class TestWindowsSwapScript:
         s = self._script(tmp_path)
         assert 'del "%~f0"' not in s
 
-    def test_the_wait_is_bounded_so_a_stuck_process_cannot_hang_it(self, tmp_path):
-        """os.getpid() is the CHILD process in a PyInstaller onefile build, so
-        waiting on it can never be authoritative. The swap must proceed."""
+    def test_it_does_not_poll_for_the_process_at_all(self, tmp_path):
+        """THE failure Sam hit. The log from his PC stops dead after the three
+        header lines — the next statement was a tasklist poll, which can block
+        indefinitely on a locked-down corporate machine, so the helper sat there
+        while the app reported the update installed.
+
+        Renaming a RUNNING exe is allowed, so the swap never needed the app to
+        be gone. The wait was cosmetic, and anything optional that can hang has
+        to go."""
         s = self._script(tmp_path)
-        assert "tries" in s and "GEQ" in s
-        assert "continuing anyway" in s
+        # Only executable lines count - the rem block above explains WHY there
+        # is no poll, and mentioning it there is the point.
+        code = "\n".join(l for l in s.splitlines()
+                         if not l.strip().lower().startswith("rem"))
+        assert "tasklist" not in code, "process polling can hang; it is not needed"
+        assert ":wait" not in code and "goto wait" not in code
+
+    def test_every_step_is_logged_so_a_failure_can_be_located(self, tmp_path):
+        """The first log told us only that the script had started. Each step now
+        announces itself, so the next log says exactly where it stopped."""
+        s = self._script(tmp_path)
+        for step in ("waited for the app to close",
+                     "moving the old program aside",
+                     "installing the new program",
+                     "swapped OK",
+                     "relaunched"):
+            assert step in s, f"no log line for: {step}"
 
 
 class TestPendingUpdateMarker:
@@ -281,3 +302,39 @@ class TestPendingUpdateMarker:
                             lambda: Path("/nonexistent-root/x/pending.json"))
         mark_pending_update(UpdateInfo(version="1", build_id="2",
                                        sha256="x", url="y"))
+
+
+class TestRunningLocationAdvice:
+    """Sam's copy runs from
+    C:\\Users\\...\\OneDrive - nVent Management Company\\Desktop\\AutoCheck.exe.
+    A synced folder is hostile to swapping a 130 MB executable: OneDrive can
+    hold the file open while it uploads it. Saying so is more use than a
+    generic 'could not be replaced'.
+    """
+
+    def test_a_onedrive_folder_is_named_as_the_likely_cause(self, monkeypatch):
+        import autocheck.updater as u
+        monkeypatch.setattr(
+            u.sys, "executable",
+            r"C:\Users\E3051350\OneDrive - nVent Management Company\Desktop\AutoCheck.exe")
+        msg = u.running_location_advice()
+        assert "OneDrive" in msg
+        assert "C:\\AutoCheck" in msg
+
+    def test_a_plain_local_folder_gets_the_generic_advice(self, monkeypatch):
+        import autocheck.updater as u
+        monkeypatch.setattr(u.sys, "executable", r"C:\AutoCheck\AutoCheck.exe")
+        msg = u.running_location_advice()
+        assert "OneDrive" not in msg
+        assert "could not be replaced" in msg
+
+    def test_the_failure_message_carries_the_advice(self, tmp_path, monkeypatch):
+        import autocheck.updater as u
+        monkeypatch.setattr(u, "_pending_path", lambda: tmp_path / "p.json")
+        monkeypatch.setattr(
+            u.sys, "executable",
+            r"C:\Users\x\OneDrive - Contoso\Desktop\AutoCheck.exe")
+        u.mark_pending_update(u.UpdateInfo(version="9", build_id="999.x",
+                                           sha256="s", url="u"))
+        msg = u.check_pending_update()
+        assert msg and "OneDrive" in msg
