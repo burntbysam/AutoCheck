@@ -144,112 +144,120 @@ def test_default_update_url_does_not_rely_on_releases_latest():
 # --------------------------------------------------------------------------- #
 # The Windows self-replacement (reported broken from a real shop PC)
 # --------------------------------------------------------------------------- #
-class TestWindowsSwapScript:
-    """Sam clicked Update now: it reported success, nothing relaunched, and the
-    old version was still there afterwards. Five defects, pinned here.
+class TestInPlaceSwap:
+    """The .cmd helper is GONE. It failed twice in the field and both times its
+    log stopped after the header, so there was nothing to debug beyond "it
+    started". Everything it did is done here instead, where a failure is an
+    exception with a message.
+
+    The Windows rule that makes this possible: a running .exe cannot be
+    OVERWRITTEN, but it can be RENAMED. Move the old one aside and the name is
+    free for the new one — no waiting for the process to exit.
     """
 
-    def _script(self, tmp_path):
-        from autocheck.updater import _windows_swap_script
+    def _files(self, tmp_path):
         new = tmp_path / "dl" / "AutoCheck.exe"
         new.parent.mkdir(parents=True, exist_ok=True)
-        new.write_bytes(b"MZ new")
+        new.write_bytes(b"MZ new build")
         target = tmp_path / "install" / "AutoCheck.exe"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"MZ old")
-        path = _windows_swap_script(new, target, 4242)
-        return path.read_text(encoding="utf-8")
+        target.write_bytes(b"MZ old build")
+        return new, target
 
-    def test_it_renames_the_old_exe_instead_of_overwriting_it(self, tmp_path):
-        """Windows forbids overwriting a held .exe but permits renaming one.
-        Overwriting was the original failure and cannot come back."""
-        s = self._script(tmp_path)
-        assert 'move /y "%TGT%" "%OLD%"' in s, "old program is not moved aside"
-        assert 'move /y "%NEW%" "%TGT%"' in s, "new program is not put in place"
-        assert s.index('move /y "%TGT%" "%OLD%"') < s.index('move /y "%NEW%" "%TGT%"')
+    def test_the_new_build_replaces_the_old_one(self, tmp_path):
+        from autocheck.updater import _swap_in_place
+        new, target = self._files(tmp_path)
+        _swap_in_place(new, target)
+        assert target.read_bytes() == b"MZ new build"
 
-    def test_every_move_is_error_checked(self, tmp_path):
-        """The original swallowed all output to nul and checked nothing, so a
-        failed swap still reported success and relaunched the OLD binary."""
-        s = self._script(tmp_path)
-        assert s.count("if errorlevel 1") >= 2
-        assert ":fail" in s
-        assert "UPDATE NOT INSTALLED" in s
+    def test_the_old_build_is_renamed_not_overwritten(self, tmp_path):
+        """Renaming is the whole trick — overwriting a running exe is refused
+        by Windows, which is what broke the original."""
+        import os
+        from autocheck.updater import _swap_in_place
+        new, target = self._files(tmp_path)
+        seen = []
+        real_replace = os.replace
+        def spy(a, b):
+            seen.append((str(a), str(b)))
+            return real_replace(a, b)
+        os.replace = spy
+        try:
+            _swap_in_place(new, target)
+        finally:
+            os.replace = real_replace
+        assert seen, "the running program was never moved aside"
+        assert seen[0][0] == str(target)
+        assert seen[0][1].endswith(".old")
 
-    def test_a_failed_swap_rolls_back(self, tmp_path):
-        s = self._script(tmp_path)
-        fail_block = s[s.index('move /y "%NEW%" "%TGT%"'):]
-        assert 'move /y "%OLD%" "%TGT%"' in fail_block, "no rollback path"
+    def test_a_failed_install_rolls_back(self, tmp_path, monkeypatch):
+        """If the new file cannot be put in place, the working copy must come
+        back. Leaving no executable at all is the worst possible outcome."""
+        import autocheck.updater as u
+        new, target = self._files(tmp_path)
 
-    def test_it_writes_a_log(self, tmp_path):
-        """A step that cannot report failure is worse than no step (CLAUDE.md).
-        The original produced no trace at all, which is why the report was
-        'it seems to install and then nothing happens'."""
-        s = self._script(tmp_path)
-        assert "%LOG%" in s
-        assert "AutoCheck update helper" in s
+        def boom(src, dst):
+            raise OSError("disk full")
 
-    def test_it_does_not_use_timeout_which_needs_a_console(self, tmp_path):
-        """Launched DETACHED there is no console, so `timeout` fails instantly
-        and the wait loop spins."""
-        s = self._script(tmp_path)
-        assert "timeout /t" not in s
-        assert "ping -n" in s
+        monkeypatch.setattr(u.shutil, "move", boom)
+        with pytest.raises(OSError, match="disk full"):
+            u._swap_in_place(new, target)
+        assert target.is_file(), "rollback failed - no program left"
+        assert target.read_bytes() == b"MZ old build"
 
-    def test_the_batch_file_has_exactly_CRLF_line_endings(self, tmp_path):
-        """LOAD-BEARING, and a prime suspect for the original field failure.
+    def test_a_stale_old_file_does_not_block_the_swap(self, tmp_path):
+        from autocheck.updater import _swap_in_place
+        new, target = self._files(tmp_path)
+        target.with_name(target.name + ".old").write_bytes(b"stale")
+        _swap_in_place(new, target)
+        assert target.read_bytes() == b"MZ new build"
 
-        Text-mode writing with the default newline=None translates every "\n"
-        to os.linesep. On Windows that turns the "\r\n" we write into
-        "\r\r\n", cmd reads the label as "wait\r", every goto fails, and the
-        helper dies having done nothing and said nothing. Invisible on Linux
-        (os.linesep is "\n"), which is why it shipped. This assertion is
-        checked on the Windows CI runner, where it would have gone red.
-        """
-        from autocheck.updater import _windows_swap_script
-        new = tmp_path / "AutoCheck.exe"
-        new.write_bytes(b"MZ")
-        target = tmp_path / "install" / "AutoCheck.exe"
-        target.parent.mkdir(parents=True, exist_ok=True)
+    def test_every_step_is_logged(self, tmp_path, monkeypatch):
+        """The log is why the field failures were diagnosable at all."""
+        import autocheck.updater as u
+        log = tmp_path / "update.log"
+        monkeypatch.setattr(u, "update_log_path", lambda: log)
+        new, target = self._files(tmp_path)
+        u._swap_in_place(new, target)
+        text = log.read_text(encoding="utf-8")
+        assert "moving the running program aside" in text
+        assert "installing the new program" in text
+        assert "swapped OK" in text
+
+    def test_a_missing_download_is_refused_with_a_clear_message(self, tmp_path):
+        from autocheck.updater import apply_update
+        _new, target = self._files(tmp_path)
+        with pytest.raises(FileNotFoundError, match="no longer at"):
+            apply_update(tmp_path / "gone.exe", target)
+
+    def test_the_relaunch_is_deferred_until_the_window_has_closed(self, tmp_path,
+                                                                  monkeypatch):
+        """Swapping in-process means the new copy would otherwise start while
+        the old window is still open."""
+        import autocheck.updater as u
+        new, target = self._files(tmp_path)
+        # NOT monkeypatch.setattr(os, "name", ...): pathlib reads that same
+        # attribute to choose its Path flavour, and faking it globally breaks
+        # every path operation for the rest of the session.
+        monkeypatch.setattr(u, "_is_windows", lambda: True)
+        monkeypatch.setattr(u, "_relaunch_after_exit", None)
+        started = []
+        monkeypatch.setattr(u.subprocess, "Popen",
+                            lambda *a, **k: started.append(a) or None)
+        u.apply_update(new, target)
+        assert not started, "relaunched too early"
+        u.finish_update()
+        assert started, "never relaunched"
+
+    def test_cleanup_removes_a_leftover_old_binary(self, tmp_path):
+        from autocheck.updater import cleanup_old_binary
+        target = tmp_path / "AutoCheck.exe"
         target.write_bytes(b"MZ")
-        raw = _windows_swap_script(new, target, 4242).read_bytes()
-        assert raw.count(b"\r\r\n") == 0, "double CR: cmd cannot resolve labels"
-        assert raw.count(b"\n") == raw.count(b"\r\n"), "a bare LF got through"
-        assert raw.count(b"\r\n") > 20
-
-    def test_it_does_not_delete_itself_mid_script(self, tmp_path):
-        """cmd reads a batch file line by line; deleting it before the last line
-        can make the next read fail."""
-        s = self._script(tmp_path)
-        assert 'del "%~f0"' not in s
-
-    def test_it_does_not_poll_for_the_process_at_all(self, tmp_path):
-        """THE failure Sam hit. The log from his PC stops dead after the three
-        header lines — the next statement was a tasklist poll, which can block
-        indefinitely on a locked-down corporate machine, so the helper sat there
-        while the app reported the update installed.
-
-        Renaming a RUNNING exe is allowed, so the swap never needed the app to
-        be gone. The wait was cosmetic, and anything optional that can hang has
-        to go."""
-        s = self._script(tmp_path)
-        # Only executable lines count - the rem block above explains WHY there
-        # is no poll, and mentioning it there is the point.
-        code = "\n".join(l for l in s.splitlines()
-                         if not l.strip().lower().startswith("rem"))
-        assert "tasklist" not in code, "process polling can hang; it is not needed"
-        assert ":wait" not in code and "goto wait" not in code
-
-    def test_every_step_is_logged_so_a_failure_can_be_located(self, tmp_path):
-        """The first log told us only that the script had started. Each step now
-        announces itself, so the next log says exactly where it stopped."""
-        s = self._script(tmp_path)
-        for step in ("waited for the app to close",
-                     "moving the old program aside",
-                     "installing the new program",
-                     "swapped OK",
-                     "relaunched"):
-            assert step in s, f"no log line for: {step}"
+        leftover = tmp_path / "AutoCheck.exe.old"
+        leftover.write_bytes(b"MZ old")
+        cleanup_old_binary(target)
+        assert not leftover.exists()
+        assert target.exists()
 
 
 class TestPendingUpdateMarker:

@@ -29,7 +29,8 @@ from .models import Status
 from .pipeline import RunResult, run_check
 from .settings import load_settings, save_settings
 from .updater import (apply_update, check_for_update, check_pending_update,
-                      download_update, mark_pending_update, verify_update)
+                      cleanup_old_binary, download_update, finish_update,
+                      mark_pending_update, verify_update)
 from .version import version_string
 
 APP_TITLE = "AutoCheck — Drawing QC"
@@ -99,6 +100,8 @@ class AutoCheckApp(ttk.Frame):
         # If we told the user we were installing an update last time, prove it
         # took. A silent no-op left Sam on the old build believing otherwise.
         self.after(400, self._report_failed_update)
+        # Tidy up the previous executable a successful update left beside us.
+        cleanup_old_binary()
         # Look for a newer build in the background. Never blocks the window and
         # stays silent if there is no network or no update source.
         threading.Thread(target=self._check_update, daemon=True).start()
@@ -579,6 +582,9 @@ def main() -> None:
         pass
     AutoCheckApp(root)
     root.mainloop()
+    # The update swap happens while the window is still up; the new copy is
+    # started only now, so two AutoCheck windows are never open at once.
+    finish_update()
 
 
 if __name__ == "__main__":

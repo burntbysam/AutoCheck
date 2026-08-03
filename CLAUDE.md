@@ -675,3 +675,48 @@ local folder such as `C:\AutoCheck`.
 log, and the log is the only reason this was solvable at all. It converted "the
 updater does not work" into "it stops at line four". Logging every step BEFORE
 acting, not after, is what made the gap visible.
+
+### The .cmd helper is GONE — the swap is done in-process (Sam, 2026-08-03, round 3)
+
+Second log, same shape, same three lines and nothing more:
+
+```
+AutoCheck update helper Mon 08/03/2026 16:06:06.19
+  new    = ...\Temp\autocheck-update-qp2n2rfq\AutoCheck.exe
+  target = ...\OneDrive - nVent Management Company\Desktop\AutoCheck.exe
+```
+
+Sam was on build `10.e105d3b` (the first swap rewrite, which still polled
+`tasklist`) trying to install `12.955fbe1` (the build where the poll is gone), so
+this failure is *consistent* with the tasklist diagnosis — but that is the second
+time this helper has failed in the field and left nothing to debug beyond "it
+started". **A component that can only be diagnosed by shipping another build to
+the person having the problem is the wrong design.**
+
+**The batch file is deleted. The swap now happens in Python, in-process,
+before the app exits.** Everything the helper did is done directly:
+`os.replace(target, target + ".old")` then `shutil.move(new, target)`. The
+Windows rule that makes it possible is the same one the helper relied on — a
+running .exe cannot be OVERWRITTEN but CAN be RENAMED — except now a failure is
+an exception with a message instead of a silent batch, and there is no dependence
+on cmd being allowed to run a script out of TEMP, on `tasklist` returning, or on
+a console existing.
+
+- **Relaunch is deferred** to `finish_update()`, called after `root.mainloop()`
+  returns, so the new copy starts only once the window has closed. Swapping
+  in-process would otherwise put two AutoCheck windows on screen at once.
+- **Rollback is tested**: if the new file cannot be moved into place, the old one
+  is put back. Leaving no executable at all is the worst possible outcome.
+- `cleanup_old_binary()` removes the `.old` file on the next start.
+- `log_step()` writes every step to the same `%TEMP%\AutoCheck-update.log`.
+
+**Test-hazard lesson, found the hard way:** faking Windows with
+`monkeypatch.setattr(os, "name", "nt")` **breaks pathlib for the rest of the
+session** — it reads that same attribute to choose its Path flavour, and every
+later `Path()` raises `NotImplementedError: cannot instantiate 'WindowsPath'`.
+The platform check is now `_is_windows()`, a function tests can patch safely.
+
+**The pending-update warning WORKED** — Sam's screenshot shows AutoCheck telling
+him plainly that it tried to install 1.0.0 build 12.955fbe1 and is still running
+10.e105d3b. That is the safety net doing exactly its job: the tool did not claim
+a success it had not achieved.
