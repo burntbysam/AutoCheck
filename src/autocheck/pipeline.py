@@ -111,6 +111,13 @@ def run_check(
     reports: list[DocumentReport] = []
     ran: set[str] = set()
     skipped: dict[str, str] = {}
+    # Per-rule SHEET COUNTS. A whole-job run skips almost every rule somewhere
+    # (one unreadable sheet is enough), and the old code subtracted any such rule
+    # from "Rules run" entirely — so CONTAM-JOB, which caught three real
+    # drawings, was reported only under "checks NOT PERFORMED". That reads as
+    # "contamination was not checked", which is the opposite of the truth.
+    ran_sheets: dict[str, int] = {}
+    skipped_sheets: dict[str, int] = {}
     # Rules that PASSED without inspecting anything. Tracked separately because
     # counting them as "ran" is how a hollow pass hides: IC-BOM-ITEM-SEQ
     # reported PASS on six FAB pages having examined zero rows, and the summary
@@ -132,12 +139,14 @@ def run_check(
                 for o in page.outcomes:
                     if o.skipped_reason and o.finding is None:
                         skipped[o.rule_id] = o.skipped_reason
+                        skipped_sheets[o.rule_id] = skipped_sheets.get(o.rule_id, 0) + 1
                     elif o.examined == 0:
                         vacuous.add(o.rule_id)
                     else:
                         if o.examined:
                             examined_any.add(o.rule_id)
                         ran.add(o.rule_id)
+                        ran_sheets[o.rule_id] = ran_sheets.get(o.rule_id, 0) + 1
 
             out_pdf = write_annotated_pdf(str(pdf), report, out_dir, initials,
                                           flatten=flatten)
@@ -172,12 +181,16 @@ def run_check(
     if progress:
         progress(len(pdfs), len(pdfs), "")
 
-    ran -= set(skipped)
     # A rule that examined nothing EVERYWHERE it applied never really ran.
-    vacuous_only = sorted((vacuous - examined_any) - set(skipped))
+    vacuous_only = sorted((vacuous - examined_any) - set(ran))
     ran -= set(vacuous_only)
-    summary = build_run_summary(reports, sorted(ran),
-                                [f"{rid} ({why})" for rid, why in sorted(skipped.items())])
+    summary = build_run_summary(
+        reports,
+        [f"{rid} (on {ran_sheets[rid]} sheet{'s' if ran_sheets[rid] != 1 else ''})"
+         for rid in sorted(ran)],
+        [f"{rid} on {skipped_sheets[rid]} sheet"
+         f"{'s' if skipped_sheets[rid] != 1 else ''} ({why})"
+         for rid, why in sorted(skipped.items())])
     if vacuous_only:
         summary += ("\n\nRules that had NOTHING TO EXAMINE on these drawings:\n"
                     + "\n".join(f"  ~ {rid}" for rid in vacuous_only)

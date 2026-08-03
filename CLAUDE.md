@@ -597,3 +597,45 @@ assert the DECISION and the STRUCTURE, not the shell — rename-before-overwrite
 errorlevel checks present, rollback path present, log written, no console-only
 `timeout`, bounded wait, and the raw bytes contain zero `\r\r\n`. Each of the six
 was verified to FAIL against the original script text before being committed.
+
+## SECOND PRODUCTION RUN (Sam, same 61 drawings, 2026-08-03)
+
+| | first run | second run |
+|---|---|---|
+| clean (PASS) | 35 | **45** |
+| FAIL | 2 (one of them FALSE) | **3 (all real contamination)** |
+| NEEDS_REVIEW | 24 | **13** |
+| files lost | 1 | **0** |
+
+**Confirmed fixed ON THE REAL WINDOWS BOX**, not just on Linux: the cp1252
+mojibake (every markup now reads `TITLE BLOCK — ...` with a real em dash), the
+false "item 1 missing" on `8601-011-CF`, the `8601-131-JB3` FAIL, the lost file,
+and the note icons covering the text they flag. `8601-205-I` produced **three
+real `Square` annotations** landing exactly on the wrong "8600" — drawing number,
+PROJECT NUMBER, and the CAL tag.
+
+**The contamination scan found TWO MORE drawings** the previous run missed:
+`8601-202-I` and `8601-206-I`. Both vector-only, both previously reported clean
+by the older chat agent. NOT yet independently confirmed as true positives —
+Sam has not sent those two files. **Ask for them before claiming a 3/3 result.**
+
+**Remaining defect, found by reading the run summary rather than the totals:**
+six FAB documents still reported page 5 as NEEDS_REVIEW. That page carries NO
+bill of material at all — it is the approval block — but the extractor scraped
+`THE CALVERT COMPANY`, `Drawn By: E3`, `Approved By: TWR` and the company address
+as six BOM rows, which cleared the `_FAB_MIN_BOM_ROWS = 5` raw-count threshold and
+tripped the "item numbers not readable" penalty on a good page.
+Two fixes, because the raw row count was the wrong measure in the first place:
+`_is_fab_footer()` stops the row scan at the signature block, and the penalty now
+counts rows that LOOK like BOM rows (they carry a part number) instead of raw
+rows. 021F page 5 goes from confidence 0.5 with 6 junk rows to confidence 1.0
+with 0 rows.
+
+**A reporting bug that understated coverage in the direction that matters.**
+`ran -= set(skipped)` removed a rule from "Rules run" if it was skipped ANYWHERE.
+On a 61-drawing job one unreadable sheet is enough, so `CONTAM-JOB` — which
+caught three real drawings — was listed ONLY under "checks NOT PERFORMED". A
+reader would conclude contamination had not been checked, the exact opposite of
+the truth. Both sections now carry per-rule SHEET COUNTS:
+`+ CONTAM-JOB (on 15 sheets)` alongside
+`! CONTAM-JOB on 6 sheets (sheet not confidently readable)`.

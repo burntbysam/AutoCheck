@@ -49,8 +49,8 @@ def _native_text_spans(page) -> list[TextSpan]:
     return spans
 
 
-# A FAB page with fewer rows than this is an empty continuation page (headers
-# only), not a BOM we failed to read. 141F page 6 is exactly that.
+# Fewer real BOM rows than this and the page is form furniture (headers and the
+# signature block), not a bill of material we failed to read.
 _FAB_MIN_BOM_ROWS = 5
 
 
@@ -105,16 +105,23 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
             if template is TemplateFamily.FAB and is_bom_sheet:
                 items = [r for r in sheet.bom_rows
                          if (c := r.cells.get("item_no")) and (c.value or "").strip()]
-                # A multi-page FAB set ends with an empty continuation page:
-                # column headers, no data rows (141F page 6). "Item numbers not
-                # read" is not a finding when there is no BOM to read - the page
-                # is still checked by the title-block and page-callout rules.
-                # Only a page carrying a real BOM is held to this.
-                if len(sheet.bom_rows) >= _FAB_MIN_BOM_ROWS \
-                        and len(items) < 0.5 * len(sheet.bom_rows):
+                # A FAB set's last page is often headers + the signature block
+                # and no bill of material at all. "Item numbers not read" is not
+                # a finding when there is no BOM to read — the page is still
+                # checked by the title-block and page-callout rules.
+                #
+                # Judge that on rows that LOOK like BOM rows (a part number),
+                # not on the raw row count: on 8601-021F the signature block
+                # yielded six junk rows on a page with no BOM, which was enough
+                # to clear a raw-count threshold and push a good page to
+                # NEEDS_REVIEW.
+                real = [r for r in sheet.bom_rows
+                        if (c := r.cells.get("part_no")) and (c.value or "").strip()]
+                if len(real) >= _FAB_MIN_BOM_ROWS \
+                        and len(items) < 0.5 * len(real):
                     sheet.extraction_confidence = min(sheet.extraction_confidence, 0.5)
                     notes.append(f"fab BOM item numbers not read on most rows "
-                                 f"({len(items)}/{len(sheet.bom_rows)}) - verify manually")
+                                 f"({len(items)}/{len(real)}) - verify manually")
     else:
         # Vector-only or raster: the vector-text trap. OCR and force review.
         sheet.text_spans = ocr_page(page)

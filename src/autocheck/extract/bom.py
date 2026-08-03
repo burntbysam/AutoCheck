@@ -171,6 +171,22 @@ def extract_main_bom(page) -> list[BomRow]:
 # sub-item under one ("A.0100", "AA.01", "CF.12"). Anything else that lands in
 # the ITEM NO band is drawing text, not an item number.
 _FAB_ITEM_RE = re.compile(r"[A-Z]{1,3}\d{0,2}(?:\.\d{2,4})?")
+
+# The FAB form ends with a signature/approval block. Its lines fall inside the
+# BOM's x-window, so without a stop the extractor scrapes the company address and
+# "Drawn By:" lines as BOM rows. On 8601-021F that produced SIX junk rows on a
+# page with no bill of material at all, which then tripped the "item numbers not
+# readable" penalty and pushed a good page to NEEDS_REVIEW.
+_FAB_FOOTER_MARKERS = (
+    "THE CALVERT COMPANY", "DRAWN BY", "CHECKED BY", "APPROVED BY",
+    "ISSUE NUMBER", "P.O. NUMBER", "END USER", "CUSTOMER:",
+    "CERTIFIED FOR", "QR-4.04.16",
+)
+
+
+def _is_fab_footer(line_text: str) -> bool:
+    up = " ".join(line_text.upper().split())
+    return any(m in up for m in _FAB_FOOTER_MARKERS)
 def extract_fab_bom(page) -> list[BomRow]:
     words = load_words(page)
     lines = group_lines(words)
@@ -219,6 +235,10 @@ def extract_fab_bom(page) -> list[BomRow]:
         joined = ln.text.strip()
         if joined.startswith("*") or joined.upper().startswith("DJ#"):
             continue
+        # The signature block ends the bill of material. Everything below it is
+        # form furniture, not rows.
+        if _is_fab_footer(joined):
+            break
         cells: dict[str, Cell] = {}
         for key, (lo, hi) in bands.items():
             ws = _pick(ln.words, lo, hi)

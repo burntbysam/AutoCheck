@@ -456,3 +456,38 @@ def test_the_red_box_lands_on_the_number_not_the_start_of_the_line():
     cell = locator.at(hits[0][1])
     assert cell.value == "8600"
     assert cell.bbox.x0 == 180, "box landed on the wrong word"
+
+
+# --------------------------------------------------------------------------- #
+# The FAB signature block is not a bill of material
+# --------------------------------------------------------------------------- #
+def test_the_fab_signature_block_is_not_read_as_bom_rows(tmp_path):
+    """From the second production run: 8601-021F page 5 came back NEEDS_REVIEW.
+    The page carries no bill of material at all — it is the approval block —
+    but the extractor scraped "THE CALVERT COMPANY", "Drawn By: E3" and the
+    company address as six BOM rows, which was enough to clear the raw-row-count
+    threshold and trip the "item numbers not readable" penalty on a good page.
+    """
+    from autocheck.extract.bom import _is_fab_footer
+
+    assert _is_fab_footer("THE CALVERT COMPANY")
+    assert _is_fab_footer("Drawn By: E3")
+    assert _is_fab_footer("Approved By: TWR")
+    assert _is_fab_footer("Customer: CAPE ELECTRIC")
+    assert _is_fab_footer("End User: VICKSBURG STATION")
+    assert _is_fab_footer("QR-4.04.16   Rev. 4(b)")
+    # Real BOM rows must NOT be mistaken for the footer.
+    assert not _is_fab_footer("1 EA HOUSING A A.0101 SHEET,AL..125,3003,120X61.50")
+    assert not _is_fab_footer("1 EA 8576-14101-I A.0100 BUS SECTION 141A-141B")
+    assert not _is_fab_footer("1 EA K-2000 A A.0108 GROUND PAD")
+
+
+def test_a_fab_page_with_no_bom_is_not_penalised(tmp_path):
+    """A page of form furniture has nothing to read, so 'item numbers not read'
+    is a false alarm. Its title-block and page-callout rules still run."""
+    from autocheck.extract.document import extract_document
+
+    sheets = extract_document(FAB)
+    last = sheets[-1]
+    assert last.bom_rows == [], "the signature block leaked into the BOM"
+    assert last.extraction_confidence == 1.0, last.extraction_notes
