@@ -789,3 +789,32 @@ actually my own renamed test file. `parse_sheet_type` reads the FILENAME, so
 classifies MAIN — different template, different applicable rules, different
 counts. **Always reproduce with the original filename** before concluding
 anything about behaviour.
+
+### Windows CI caught a real OCR bug the Linux corpus could not (2026-08-04)
+
+Sam: *"Not seeing a new version when I launch AutoCheck."* The published build was
+`14.e161133` and CI run **#15 had FAILED**, so the 202-I work never shipped. The
+failing step was the test suite, not the build, and the failure was real:
+
+```
+assert report.b_count == 1, "the one real error, and only that"
+E   assert 0 == 1
+```
+
+**`8601-202-I` returned b_count 1 on Linux and 0 on Windows.** Cause: the corpus
+fixture is an AutoCheck OUTPUT, so it carries a red box annotation — and that box
+is drawn EXACTLY on top of the text it flags. `page.get_pixmap()` renders
+annotations by DEFAULT, so OCR was reading the wrong job number **through its own
+highlight**. Linux tesseract coped; the Windows build did not.
+
+Fix: `get_pixmap(..., annots=False)`. OCR must read the DRAWING, never our own
+markup. This is not OCR tuning — it is removing our markup from the input. It
+also makes re-checking a marked-up copy behave sanely, which is a thing a user
+can plausibly do.
+
+**Two lessons.** First, **a fixture that is also an output can hide a defect
+behind the tool's own drawing** — the red box helped a human read the sheet and
+stopped the machine reading it. Second, and more useful: **the cross-platform CI
+was the only thing that could have found this.** The Linux corpus was green, and
+would have stayed green, while the shipped Windows product missed a real error on
+a drawing it had itself flagged the day before.

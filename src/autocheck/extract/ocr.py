@@ -69,7 +69,13 @@ def _overlaps(a: BBox, b: BBox) -> bool:
 
 
 def _run(page, scale: int, psm: int) -> list[TextSpan]:
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+    # annots=False is deliberate: OCR must read the DRAWING, not our own markup.
+    # get_pixmap renders annotations by default, so re-checking a marked-up copy
+    # fed AutoCheck's red boxes back into tesseract — and those boxes sit exactly
+    # on top of the text they flag. On 8601-202-I that hid the wrong job number
+    # underneath its own highlight: Linux tesseract still read it, Windows
+    # tesseract did not, so the corpus passed here and failed in CI.
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), annots=False)
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
     try:
         data = pytesseract.image_to_data(

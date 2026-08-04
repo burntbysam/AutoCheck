@@ -543,3 +543,27 @@ class TestOwnReportPageIsNotADrawing:
         from autocheck.extract.document import extract_document
         for sheet in extract_document("corpus/known_good/8601-141F REV 1.pdf"):
             assert not sheet.is_report_page
+
+
+def test_ocr_reads_the_drawing_not_our_own_markup():
+    """A red box is drawn exactly on top of the text it flags, so rendering
+    annotations into the OCR input hides the very number being checked.
+
+    Caught by Windows CI: 8601-202-I passed on Linux and returned b_count 0 on
+    Windows, because the two tesseract builds coped differently with reading
+    through the highlight. The fix is not tuning OCR — it is not feeding our own
+    markup to it.
+    """
+    import fitz
+
+    from autocheck.extract.ocr import ocr_page
+
+    doc = fitz.open("corpus/known_bad/8601-202-I REV 1 SHT 1 OF 1.pdf")
+    try:
+        page = doc[0]
+        boxes = [a for a in (page.annots() or []) if a.type[1] == "Square"]
+        assert boxes, "fixture should carry a red box over the flagged text"
+        text = " ".join(s.text for s in ocr_page(page))
+        assert "8602" in text, "the wrong job number was hidden by its own box"
+    finally:
+        doc.close()
