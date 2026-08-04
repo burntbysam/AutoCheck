@@ -149,13 +149,15 @@ def test_runs_from_a_jobcontext_with_no_file_on_disk(tmp_path):
     ctx = JobContext(job_number="8601", customer="CAPE ELECTRIC",
                      drawing_number_pattern=default_drawing_number_pattern("8601"))
     result = run_check("corpus/known_good", "SS", ctx, tmp_path / "out")
-    assert len(result.files) == 3
-    # Same verdicts as the job-file path. All three known_good drawings are
-    # genuinely clean now: 141F used to land in NEEDS_REVIEW because nothing on
-    # the FAB template was actually checkable, and it earns its PASS since the
-    # FAB item column and FAB-scoped rules exist.
+    assert len(result.files) == 4
+    # Three native-text drawings are genuinely clean (141F earns its PASS now
+    # that the FAB item column and FAB-scoped rules exist). 8601-200-I is
+    # vector-only, so NEEDS_REVIEW is the correct and only honest outcome for
+    # it — it is in known_good to prove the contamination scan stays quiet on a
+    # clean sheet of the same family as 202-I and 205-I.
     assert result.n_clean == 3
-    assert result.n_review == 0
+    assert result.n_review == 1
+    assert sum(f.b_count for f in result.files) == 0, "no false positives"
 
 
 def test_job_details_round_trip_through_a_file(tmp_path):

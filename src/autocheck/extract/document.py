@@ -26,6 +26,7 @@ from ..models import (
 )
 from . import bom as bom_mod
 from . import titleblock as tb_mod
+from ..report.summary_page import SUMMARY_MARKER
 from .ocr import ocr_page
 
 # Any sheet at or below this reads as NEEDS_REVIEW upstream, never PASS.
@@ -60,6 +61,16 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
     text_layer = classify_text_layer(page)
     template, sheet_type, is_bom_sheet = classify_sheet(page, filename)
 
+    # Is this a page AutoCheck itself appended? It quotes its own findings, so
+    # left alone it gets read as a drawing and the job numbers IN THOSE FINDINGS
+    # are flagged as contamination — one real error on 8601-202-I became three.
+    # It is our report, not a drawing under test.
+    is_report_page = False
+    try:
+        is_report_page = SUMMARY_MARKER in page.get_text()
+    except Exception:  # noqa: BLE001
+        pass
+
     sheet = Sheet(
         page_no=page_no,
         source_path=pdf_path,
@@ -69,7 +80,11 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
         page_width=float(page.rect.width),
         page_height=float(page.rect.height),
         is_bom_sheet=is_bom_sheet,
+        is_report_page=is_report_page,
     )
+    if is_report_page:
+        sheet.extraction_notes = ["AutoCheck findings summary - not a drawing"]
+        return sheet
 
     notes: list[str] = []
 

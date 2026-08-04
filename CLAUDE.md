@@ -743,3 +743,49 @@ in the same file called `mark_pending_update`, which does
 must not touch anything outside `tmp_path`; an unwritable location is now
 simulated with a FILE (nothing can be created beneath one), which needs no
 privileges and cannot leak.
+
+## THIRD PRODUCTION RUN — and the first confirmed NEW catch (Sam, 2026-08-04)
+
+Build 13 running. Same 61 drawings.
+
+| | run 1 | run 2 | run 3 |
+|---|---|---|---|
+| clean (PASS) | 35 | 45 | **51** |
+| FAIL | 2 (one FALSE) | 3 | **3 (all real)** |
+| NEEDS_REVIEW | 24 | 13 | **7** |
+| files lost | 1 | 0 | **0** |
+
+The 7 NEEDS_REVIEW are now EXACTLY the ten vector-only sheets minus the three
+that failed — i.e. every remaining review is a sheet whose text is drawn as line
+geometry. That is the correct floor: those cannot be affirmatively verified and a
+human must look. **Every FAB page now passes**, which was 13 documents / ~77
+sheets of "not checked" two runs ago.
+
+**`8601-202-I` CONFIRMED as a true positive, and it is a new class of error.**
+The sheet reads:
+`MATERIAL # 8602-011,021,031,041,051,061,071,081,131,141,151,161,171,181`
+Those fourteen run numbers are exactly job 8601's own drawing set (011F, 021F,
+031F, 041F, 051F, 061F, 071F, 081F, 131F, 141F, 151F, 161F, 171F, 181F all exist
+in this job), so the prefix should read **8601**. Two things make this
+significant: it is a wrong job in the BODY of a drawing rather than the title
+block, so it is only reachable through the fallback identity scan; and 8602 is a
+*near-miss* of 8601, exactly the shape a human proof-reader skims past.
+Added to the corpus as a second known_bad. `8601-200-I` (clean, vector-only,
+same family) is added alongside it as the false-positive guard.
+**Corpus: 6 drawings, recall 2/2, 0 false positives.**
+
+**A real defect found by re-checking an output: AutoCheck flagged its own report
+page.** The appended findings summary QUOTES the findings, wrong job numbers and
+all. On a re-check of `202-I`'s output that turned one real error into three —
+two phantoms of the first. Anyone who re-runs a results folder would have seen
+it. `summary_page.SUMMARY_MARKER` is now printed on the page and matched in
+`extract_sheet`, which flags `Sheet.is_report_page` and returns immediately;
+`evaluate_document` drops those pages entirely, so they are neither checked nor
+counted in the page total that `SHEET x OF y` is judged against.
+
+**Diagnostic lesson, twice in one session:** twice now a "behaviour change" was
+actually my own renamed test file. `parse_sheet_type` reads the FILENAME, so
+`202-I.pdf` classifies UNKNOWN where `8601-202-I REV 1 SHT 1 OF 1.pdf`
+classifies MAIN — different template, different applicable rules, different
+counts. **Always reproduce with the original filename** before concluding
+anything about behaviour.

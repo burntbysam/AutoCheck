@@ -6,6 +6,13 @@ import fitz  # PyMuPDF
 
 from ..models import DocumentReport, Status
 
+# Printed at the top of every summary page and matched by ingest.classify so
+# AutoCheck can recognise its own report. Without it, re-checking a results
+# folder makes AutoCheck read the summary page as a drawing and flag the job
+# numbers QUOTED IN ITS OWN FINDINGS — on 8601-202-I that turned one real error
+# into three, two of them phantoms of the first.
+SUMMARY_MARKER = "AutoCheck - Findings Summary"
+
 RED = (1.0, 0.0, 0.0)
 BLACK = (0.0, 0.0, 0.0)
 GREY = (0.35, 0.35, 0.35)
@@ -45,7 +52,7 @@ def append_summary_page(doc: "fitz.Document",
     b = document_report.b_count
 
     y = _MARGIN
-    page.insert_text((_MARGIN, y), "AutoCheck - Findings Summary",
+    page.insert_text((_MARGIN, y), SUMMARY_MARKER,
                      fontname="helv", fontsize=16, color=BLACK)
     y += 20
     status = document_report.document_status.value

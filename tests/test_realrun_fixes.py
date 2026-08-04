@@ -491,3 +491,55 @@ def test_a_fab_page_with_no_bom_is_not_penalised(tmp_path):
     last = sheets[-1]
     assert last.bom_rows == [], "the signature block leaked into the BOM"
     assert last.extraction_confidence == 1.0, last.extraction_notes
+
+
+# --------------------------------------------------------------------------- #
+# AutoCheck must not check its own report page
+# --------------------------------------------------------------------------- #
+class TestOwnReportPageIsNotADrawing:
+    """The appended findings summary QUOTES the findings, wrong job numbers and
+    all. Re-check a results folder and AutoCheck reads that page as a drawing
+    and flags the codes printed in its own report: on 8601-202-I one real error
+    became three, two of them phantoms of the first.
+    """
+
+    BAD = "corpus/known_bad/8601-202-I REV 1 SHT 1 OF 1.pdf"
+
+    def test_the_summary_page_is_recognised(self):
+        from autocheck.extract.document import extract_document
+        sheets = extract_document(self.BAD)
+        assert len(sheets) == 2, "fixture should carry an appended summary page"
+        assert not sheets[0].is_report_page
+        assert sheets[1].is_report_page
+
+    def test_the_summary_page_is_not_checked(self):
+        from autocheck.extract.document import extract_document
+        from autocheck.reference.context import load_job_context
+        from autocheck.rules.engine import evaluate_document
+        from autocheck.rules.loader import load_rules
+
+        report = evaluate_document(extract_document(self.BAD),
+                                   load_job_context("corpus/job8601.yaml"),
+                                   load_rules())
+        assert len(report.page_reports) == 1, "our own report page was checked"
+        assert report.b_count == 1, "the one real error, and only that"
+
+    def test_the_marker_is_what_the_summary_page_actually_prints(self):
+        """Guard the guard: if the heading text changes and the marker does not,
+        detection silently stops working and the phantoms come back."""
+        import fitz
+
+        from autocheck.models import DocumentReport
+        from autocheck.report.summary_page import (SUMMARY_MARKER,
+                                                   append_summary_page)
+
+        doc = fitz.open()
+        doc.new_page(width=792, height=612)
+        page = append_summary_page(doc, DocumentReport(source_path="x.pdf"))
+        assert SUMMARY_MARKER in page.get_text()
+        doc.close()
+
+    def test_a_real_drawing_is_never_mistaken_for_a_report_page(self):
+        from autocheck.extract.document import extract_document
+        for sheet in extract_document("corpus/known_good/8601-141F REV 1.pdf"):
+            assert not sheet.is_report_page

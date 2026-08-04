@@ -183,6 +183,9 @@ class Sheet(BaseModel):
     page_width: float = 0.0
     page_height: float = 0.0
     is_bom_sheet: bool = False
+    # True for a page AutoCheck itself appended (the findings summary). It is
+    # our own report, not a drawing under test, so it is excluded from checking.
+    is_report_page: bool = False
 
     title_block: dict[str, Cell] = Field(default_factory=dict)
     bom_rows: list[BomRow] = Field(default_factory=list)

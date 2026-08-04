@@ -1,0 +1,12 @@
+{
+  "source": "8601-200-I REV 1 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "drawing_is_actually_clean": true,
+  "document_status": "NEEDS_REVIEW",
+  "is_clean": false,
+  "b_count": 0,
+  "text_layer": "vector_only",
+  "ocr_required": true,
+  "notes": "A vector-only sheet from the same job that is CLEAN. Its job is to keep the contamination scan honest: 200-I sits beside 202-I (wrong job 8602) and 205-I (wrong job 8600) in the same drawing family and must produce ZERO findings. NEEDS_REVIEW is the correct outcome for any vector-only sheet - the text is drawn as line geometry, so nothing can be affirmatively verified and a human must look. b_count 0 is the assertion that matters.",
+  "expected_findings": []
+}

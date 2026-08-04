@@ -1,0 +1,22 @@
+{
+  "source": "8601-202-I REV 1 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "document_status": "FAIL",
+  "is_clean": false,
+  "b_count": 1,
+  "text_layer": "vector_only",
+  "ocr_required": true,
+  "notes": "SECOND known-bad drawing, and a DIFFERENT shape of contamination from 205-I. Found by the tool on Sam's third production run and confirmed by reading the sheet: the material callout reads 'MATERIAL # 8602-011,021,031,041,051,061,071,081,131,141,151,161,171,181'. Those fourteen run numbers are exactly job 8601's own drawing set (011F, 021F, 031F, 041F, 051F, 061F, 071F, 081F, 131F, 141F, 151F, 161F, 171F, 181F all appear in the same job), so the prefix should read 8601, not 8602. Vector-only, so OCR-only: a text-layer search returns nothing. Note this is a wrong-job code in the BODY of the drawing rather than in the title block, which is why it is only reachable through the fallback identity scan that runs when the title block cannot be read. This file is an AutoCheck OUTPUT (it carries a stamp, one red box, and an appended findings summary page); the summary page is recognised via SUMMARY_MARKER and excluded from checking, otherwise it re-flags the job numbers quoted in its own findings.",
+  "expected_findings": [
+    {
+      "rule_id": "CONTAM-JOB",
+      "rule_class": "intrinsic",
+      "region": "unknown",
+      "status": "FAIL",
+      "found": "8602",
+      "expected": "8601",
+      "page_no": 0,
+      "count": 1
+    }
+  ]
+}

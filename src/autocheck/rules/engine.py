@@ -206,8 +206,12 @@ def evaluate_document(sheets, ctx, rules: list[RuleDef] | None = None) -> Docume
     if rules is None:
         rules = load_rules()
     source = sheets[0].source_path if sheets else ""
-    doc = DocContext(source_path=source, page_count=len(sheets))
+    # AutoCheck's own findings summary is not a drawing under test. Excluding it
+    # from the page count too, so "SHEET x OF y" is judged against the real
+    # drawing pages rather than our appended report.
+    drawings = [s for s in sheets if not s.is_report_page]
+    doc = DocContext(source_path=source, page_count=len(drawings))
     report = DocumentReport(source_path=source)
-    for sheet in sheets:
+    for sheet in drawings:
         report.page_reports.append(evaluate_sheet(sheet, ctx, rules, doc))
     return report
