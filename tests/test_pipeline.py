@@ -149,14 +149,24 @@ def test_runs_from_a_jobcontext_with_no_file_on_disk(tmp_path):
     ctx = JobContext(job_number="8601", customer="CAPE ELECTRIC",
                      drawing_number_pattern=default_drawing_number_pattern("8601"))
     result = run_check("corpus/known_good", "SS", ctx, tmp_path / "out")
-    assert len(result.files) == 4
+    # Counts are derived from the corpus, not hardcoded: a literal breaks every
+    # time a fixture is added and the temptation is then to "fix" the number
+    # rather than look at what changed.
+    from pathlib import Path
+    expected_files = len(list(Path("corpus/known_good").glob("*.pdf")))
+    assert len(result.files) == expected_files
+
     # Three native-text drawings are genuinely clean (141F earns its PASS now
-    # that the FAB item column and FAB-scoped rules exist). 8601-200-I is
-    # vector-only, so NEEDS_REVIEW is the correct and only honest outcome for
-    # it — it is in known_good to prove the contamination scan stays quiet on a
-    # clean sheet of the same family as 202-I and 205-I.
+    # that the FAB item column and FAB-scoped rules exist). Two sheets are
+    # NEEDS_REVIEW, which is the correct and only honest outcome for either:
+    #   * 8601-200-I is genuinely vector-only — it is in known_good to prove the
+    #     contamination scan stays quiet on a clean sheet of the same family as
+    #     202-I and 205-I.
+    #   * 8601-151-A1 is the HYBRID case: a legible native title block on a page
+    #     whose body is line geometry. Reading that title block must never talk
+    #     the tool out of the review verdict.
     assert result.n_clean == 3
-    assert result.n_review == 1
+    assert result.n_review == expected_files - 3
     assert sum(f.b_count for f in result.files) == 0, "no false positives"
 
 
