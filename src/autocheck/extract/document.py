@@ -142,6 +142,31 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
         sheet.text_spans = ocr_page(page)
         sheet.extraction_confidence = 0.3
         notes.append("OCR - verify manually")
+
+        # HYBRID SHEETS: "the geometry dominates this page" does not mean "the
+        # title block is unreadable". AutoCAD routinely exports a TrueType title
+        # block as real text while the body goes out as SHX line geometry —
+        # which is exactly what the coverage metric is built to catch. But the
+        # extractor then threw the native text away and reported "Could not
+        # locate the CUST field" about a field plainly reading CAPE ELECTRIC.
+        # On 8601-151-A1 that produced five such notes on a legible title block.
+        #
+        # The CLASSIFICATION is right and stays: the body cannot be verified, so
+        # the sheet is NEEDS_REVIEW. Only the conclusion drawn from it was wrong.
+        # Read whatever really is readable, and let the engine keep the verdict.
+        if template is not TemplateFamily.UNKNOWN and page.get_text().strip():
+            try:
+                tb = tb_mod.extract_titleblock(page, template, filename)
+            except Exception:  # noqa: BLE001 - never let this cost us the OCR path
+                tb = {}
+            if tb:
+                sheet.title_block = tb
+                notes.append("title block read from the drawing's own text")
+            if is_bom_sheet:
+                try:
+                    sheet.bom_rows = bom_mod.extract_bom(page, template)
+                except Exception:  # noqa: BLE001
+                    pass
         if not sheet.text_spans:
             # "The engine is missing" and "the page is blank" are different
             # facts, and reporting the first as the second reads like a

@@ -1,0 +1,12 @@
+{
+  "source": "8601-151-A1 REV 2 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "drawing_is_actually_clean": true,
+  "document_status": "NEEDS_REVIEW",
+  "is_clean": false,
+  "b_count": 0,
+  "text_layer": "vector_only",
+  "ocr_required": true,
+  "notes": "THE HYBRID SHEET the corpus never had. 4718 characters of real native text (a full, legible title block) alongside 24421 vector objects, so the coverage metric correctly classifies it vector_only - the BODY is line geometry and cannot be verified. That classification is right and must not change. What was wrong was the conclusion drawn from it: the extractor threw the native text away and reported 'Could not locate the CUST field' about a field plainly reading CAPE ELECTRIC, producing FIVE such notes on a legible title block. The sheet now reports ONE honest note (no usable text layer) instead of six, while staying NEEDS_REVIEW. b_count 0 and the single finding are both the assertion.",
+  "expected_findings": []
+}

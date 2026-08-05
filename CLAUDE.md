@@ -987,3 +987,67 @@ it, no change needed): retrying after a catastrophic double failure hits
 `FileNotFoundError` inside the swap, which `_update_worker` catches and routes to
 `stage_beside_current`. It degrades to the hand-over path; there is now a test
 saying so on purpose.
+
+## FOURTH PRODUCTION RUN — the HYBRID sheet (Sam, 2026-08-05)
+
+Same 61 drawings, same headline as run 3 (51 clean / 3 FAIL / 7 NEEDS_REVIEW,
+0 files lost). Sam sent four outputs. The totals said nothing new; one of the
+four drawings did.
+
+**`8601-151-A1` carries 4717 characters of REAL NATIVE TEXT — a complete,
+legible title block — and AutoCheck marked it up five times with "Could not
+locate the CUST field. Verify it by hand."** The field plainly reads CAPE
+ELECTRIC. PROJECT NUMBER, SCALE, the drawing number and the P.O. are all there
+in the text layer. Six amber notes on a sheet whose title block is perfectly
+readable.
+
+This is the **hybrid export** the vector-trap entry predicted: TrueType title
+block as real text, SHX body as line geometry (24421 vector objects on a
+2448x1584 sheet). The 6x6 coverage metric classifies it `vector_only`, and
+**that is CORRECT and must not change** — the body cannot be verified, so the
+sheet is NEEDS_REVIEW. What was wrong was the CONCLUSION drawn from it:
+`extract_sheet`'s non-native branch threw the native text away
+(`sheet.text_spans = ocr_page(page)`) and never called `extract_titleblock` at
+all. **"Geometry dominates this page" is not "the title block is unreadable."**
+
+Fix: on a non-native sheet with a recognized template and real text, read the
+title block (and BOM) from the drawing's own text. 151-A1 goes from **6 findings
+to 1** — the honest "no usable text layer, verify by hand" — and stays
+NEEDS_REVIEW. The engine gate (`_sheet_needs_review` keys on `text_layer`) means
+no amount of readable title block can turn such a sheet into a PASS.
+
+**The trap in the fix, which nearly cost more than it gained.** The fallback
+identity scan ran only `if not identity_was_readable`. Populating the title
+block would therefore have SWITCHED THE BODY SCAN OFF on exactly these sheets —
+trading the noise fix for losing `8601-202-I`'s `MATERIAL # 8602-011,...`, which
+lives in the body, not the title block. The condition is now
+`not identity_was_readable OR the text layer is not native`: on a hybrid export
+a readable title block says NOTHING about the rest of the page. Duplicate hits
+between the two paths were already handled by `_emit`'s (code, 4pt-position)
+de-duplication. Pinned by
+`test_a_readable_title_block_does_not_switch_off_the_body_scan`.
+
+**Both directions are tested, because the opposite mistake is just as bad.**
+`8601-200-I` has 70 native chars — that is AutoCheck's OWN STAMP and nothing
+else. Its five "could not locate" notes are HONEST and must remain. A test
+asserts a genuinely unreadable sheet still says so, so the noise fix cannot
+quietly become a false reassurance.
+
+`8601-151-A1` is now in the corpus as the hybrid fixture it never had:
+**7 drawings, recall 2/2, 0 false positives.** The two tests asserting the fix
+were verified red against the previous source; the other four are guards on
+behaviour that must NOT change (still vector_only, still not clean, unreadable
+sheets still say so, body scan still catches 202-I).
+
+**Measured, not assumed:** of the four sheets sent, only 151-A1 is hybrid. The
+`-I` sheets carry 70 native chars each (our stamp), and `8601-131-CF` is genuine
+native text at 2830 chars and reads clean with 9 title-block fields — the sheet
+type that produced the false "item 1 missing" in run 1.
+
+**Still outstanding:** `8601-206-I`, the third FAIL, has never been sent and
+remains the one unverified catch. Do not claim 3/3 recall without it.
+
+**Noted, not fixed (cosmetic, Sam's call):** the appended summary page renders
+em dashes as `·` — base-14 `helv` substituting the glyph in `insert_text`. This
+is NOT the cp1252 mojibake from run 1: the red markups on the drawing itself
+carry a proper em dash, and the page is legible. Flagged rather than changed.

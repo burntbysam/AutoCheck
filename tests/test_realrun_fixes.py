@@ -645,3 +645,103 @@ class TestAMissingOcrEngineIsNotSilence:
         assert r.returncode != 0, out
         assert "OCR is unavailable" in out, out
         assert "no tests ran" in out, out
+
+
+class TestTheHybridSheetsTitleBlockIsRead:
+    """8601-151-A1 from Sam's fourth production run: 4718 characters of real
+    native text (a full, legible title block) beside 24421 vector objects.
+
+    The coverage metric correctly calls it vector_only — the BODY is line
+    geometry, so the sheet cannot be affirmatively verified. That classification
+    is right and must not change. The CONCLUSION drawn from it was wrong: the
+    extractor discarded the native text and then reported "Could not locate the
+    CUST field" about a field plainly reading CAPE ELECTRIC. Five such notes on
+    a legible title block.
+    """
+
+    SHEET = "corpus/known_good/8601-151-A1 REV 2 SHT 1 OF 1.pdf"
+    _cache = None
+
+    def _report(self):
+        # 151-A1 is 2448x1584 with 24421 vector objects, and OCR runs two
+        # segmentation passes over it. Extracting once per test made this class
+        # alone take minutes; the result is read-only, so compute it once.
+        if TestTheHybridSheetsTitleBlockIsRead._cache is None:
+            from autocheck.extract.document import extract_document
+            from autocheck.reference.context import load_job_context
+            from autocheck.rules.engine import evaluate_document
+            from autocheck.rules.loader import load_rules
+            sheets = extract_document(self.SHEET)
+            TestTheHybridSheetsTitleBlockIsRead._cache = (
+                sheets,
+                evaluate_document(sheets, load_job_context("corpus/job8601.yaml"),
+                                  load_rules()))
+        return TestTheHybridSheetsTitleBlockIsRead._cache
+
+    def test_it_is_still_classified_vector_only(self):
+        """The whole defense rests on this. Reading the title block must not
+        talk us out of the verdict."""
+        from autocheck.models import TextLayer
+        sheets, _ = self._report()
+        assert sheets[0].text_layer is TextLayer.VECTOR_ONLY
+        assert sheets[0].extraction_confidence <= 0.5
+
+    def test_it_can_never_read_clean(self):
+        _sheets, report = self._report()
+        assert not report.is_clean, "a geometry-bodied sheet must not pass"
+        assert report.b_count == 0, "and it has no real errors to report"
+
+    def test_the_title_block_is_actually_read(self):
+        sheets, _ = self._report()
+        tb = {k: c.value for k, c in sheets[0].title_block.items()
+              if c and (c.value or "").strip()}
+        assert len(tb) >= 5, f"title block was discarded: {tb}"
+        joined = " ".join(tb.values()).upper()
+        assert "CAPE" in joined, tb
+
+    def test_it_no_longer_claims_it_cannot_find_legible_fields(self):
+        """The regression itself. Six notes became one."""
+        _sheets, report = self._report()
+        findings = [o.finding for pr in report.page_reports
+                    for o in pr.outcomes if o.finding]
+        cannot = [f for f in findings if "Could not locate" in f.message]
+        assert not cannot, (
+            "AutoCheck says it cannot find fields that are in the text layer: "
+            + "; ".join(f.message[:60] for f in cannot))
+        assert len(findings) == 1, [f.message[:60] for f in findings]
+        assert findings[0].rule_id == "extraction.confidence"
+
+    def test_a_genuinely_unreadable_sheet_still_says_so(self):
+        """Guard the other direction: 200-I really has no title block text
+        (71 chars, our own stamp). Those notes are honest and must remain."""
+        from autocheck.extract.document import extract_document
+        from autocheck.reference.context import load_job_context
+        from autocheck.rules.engine import evaluate_document
+        from autocheck.rules.loader import load_rules
+        sheets = extract_document("corpus/known_good/8601-200-I REV 1 SHT 1 OF 1.pdf")
+        report = evaluate_document(sheets, load_job_context("corpus/job8601.yaml"),
+                                   load_rules())
+        msgs = [o.finding.message for pr in report.page_reports
+                for o in pr.outcomes if o.finding]
+        assert any("Could not locate" in m for m in msgs), (
+            "a sheet with no readable title block must still say so")
+
+
+def test_a_readable_title_block_does_not_switch_off_the_body_scan():
+    """On a hybrid export the title block is real text and the body is geometry,
+    so a readable title block says NOTHING about the rest of the page. The
+    fallback identity scan used to stop the moment the title block could be
+    read — which would have traded the 151-A1 noise fix for losing 8601-202-I's
+    "MATERIAL # 8602-011,..." in the body."""
+    from autocheck.extract.document import extract_document
+    from autocheck.reference.context import load_job_context
+    from autocheck.rules.engine import evaluate_document
+    from autocheck.rules.loader import load_rules
+
+    sheets = extract_document("corpus/known_bad/8601-202-I REV 1 SHT 1 OF 1.pdf")
+    report = evaluate_document(sheets, load_job_context("corpus/job8601.yaml"),
+                               load_rules())
+    assert report.b_count == 1, "the body contamination must still be caught"
+    msgs = [o.finding.message for pr in report.page_reports
+            for o in pr.outcomes if o.finding]
+    assert any("8602" in m for m in msgs), msgs

@@ -30,6 +30,7 @@ from ..models import (
     RuleClass,
     Severity,
     Status,
+    TextLayer,
     IssueCategory,
 )
 
@@ -573,7 +574,17 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
 
     # FALLBACK IDENTITY SCAN: the title block gave us nothing, so the page text is
     # all we have. Vector-only sheets land here, which is the whole point.
-    if not identity_was_readable and params.get("scan_identity_when_unreadable", True):
+    #
+    # A sheet whose text layer is not native ALSO lands here even when its title
+    # block was readable. On a hybrid export the title block is real text and the
+    # BODY is line geometry, so a readable title block says nothing about the
+    # rest of the page — and the body is where 8601-202-I's wrong job number
+    # lives ("MATERIAL # 8602-011,..."). Letting a good title block switch this
+    # scan off would trade a noise fix for a recall loss. Duplicates between the
+    # two paths are handled by _emit's (code, position) de-duplication.
+    body_is_geometry = sheet.text_layer is not TextLayer.NATIVE_TEXT
+    if (not identity_was_readable or body_is_geometry) \
+            and params.get("scan_identity_when_unreadable", True):
         for region, text, locator in _identity_scan_units(sheet):
             for kind, code, off in identity_tokens(text, job):
                 if code == job:
