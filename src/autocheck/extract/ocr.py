@@ -52,6 +52,32 @@ def normalize_ocr_text(s: str) -> str:
     return s.translate(_DASHES)
 
 
+def ocr_available() -> tuple[bool, str]:
+    """Is a working tesseract actually reachable? Returns (ok, reason).
+
+    ``pytesseract`` is only a wrapper around a separate binary, and every failure
+    to reach that binary previously arrived as an empty span list — identical to
+    "OCR ran and this page is blank". That silence is dangerous in both
+    directions:
+
+      * in the product, "engine missing" was reported to the user as "OCR
+        produced no tokens", which reads like a fact about the drawing;
+      * in the test suite it is worse. Windows CI ran the whole suite with NO
+        tesseract on PATH for 16 builds. Every OCR-dependent assertion was
+        vacuous, and the vector-text trap — the defense this tool exists for —
+        was never actually exercised on the platform we ship.
+
+    So the question "can we OCR at all?" is asked explicitly and answered
+    separately from "what did OCR find?".
+    """
+    if not _OCR_AVAILABLE:
+        return False, "pytesseract/Pillow not installed"
+    try:
+        return True, f"tesseract {pytesseract.get_tesseract_version()}"
+    except Exception as exc:  # noqa: BLE001 - any failure to reach the binary
+        return False, f"tesseract binary not reachable: {exc}"
+
+
 def _overlaps(a: BBox, b: BBox) -> bool:
     """Do two boxes cover substantially the same spot on the page?
 

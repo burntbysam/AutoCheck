@@ -818,3 +818,73 @@ stopped the machine reading it. Second, and more useful: **the cross-platform CI
 was the only thing that could have found this.** The Linux corpus was green, and
 would have stayed green, while the shipped Windows product missed a real error on
 a drawing it had itself flagged the day before.
+
+### Windows CI ran the suite with NO OCR for sixteen builds (2026-08-04)
+
+**I misdiagnosed this once and shipped the wrong explanation, so the correction
+comes first.** The entry above ("Windows CI caught a real OCR bug the Linux
+corpus could not") blames run #15 on tesseract failing to read the wrong job
+number *through AutoCheck's own red box*. That was wrong. Left in place per the
+append-only rule, but do not trust its causal claim.
+
+Run #16 failed too, and its second assertion said it plainly:
+
+```
+assert '8602' in ''
+```
+
+An EMPTY string. OCR had not misread anything — it had returned **zero tokens**.
+`ocr_page` was producing nothing at all in the pytest step.
+
+**Cause: `choco install tesseract` cannot change the PATH of a step that is
+already running, and the next step inherits the runner PROCESS environment, not
+the registry.** The workflow recorded the install directory in
+`AUTOCHECK_BUNDLE_TESSERACT` so PyInstaller could EMBED it — which is why the
+built exe's self-test has always exercised OCR correctly (run #16's self-test
+reports `ERRORS FOUND 8601-202-I (errors=1)`, i.e. the product is fine on
+Windows). Only `GITHUB_PATH` carries a PATH change forward, and nothing wrote to
+it. So **the product worked and its verification was hollow.**
+
+**Why sixteen green builds hid it.** `_run` swallows every exception and returns
+`[]`, and an empty span list is indistinguishable from "this page is blank".
+Tests asserting an error is FOUND fail loudly — but there were none that
+depended on OCR until 051f535. Every test asserting a clean sheet STAYS clean
+passed happily having examined nothing. Roughly a fifth of a real job is
+vector-only, so the vector-text trap — the defense this whole tool exists for —
+had never once been exercised on the platform we ship.
+
+Fixes, in order of importance:
+- **`tests/conftest.py` refuses to run the suite at all when OCR is
+  unreachable**, via `pytest_collection_modifyitems` raising `UsageError`. A
+  green run without OCR is a lie about the only thing that matters here. Proven
+  to go red before committing (`no tests ran` + the message).
+- `ocr_available()` answers "can we OCR at all?" separately from "what did OCR
+  find?". The workflow now calls it as its own step BEFORE pytest, so a missing
+  engine reads as a missing engine rather than as a puzzling assertion failure
+  inside a drawing test.
+- **In the product**, a missing engine used to be reported to the user as
+  `OCR produced no tokens` — a statement about the DRAWING. It now says
+  `OCR engine unavailable (...) - this sheet was NOT read`. Confidence stays
+  0.1 / NEEDS_REVIEW either way, so nothing could ever have passed falsely; the
+  bug was in what the user was told, not in the verdict.
+- `echo "$dir" >> $env:GITHUB_PATH` in the workflow — the actual root cause.
+- CI `paths:` did not include `tests/**` or `corpus/**`, so **a change to a
+  regression test could not re-run the regression.** Added.
+
+**The `annots=False` change from the previous entry stays.** Re-checking an
+already-marked-up copy genuinely must read the drawing rather than our own
+annotations. It is right on its own terms — it simply did not cause and did not
+fix run #15. The test that guards it now records that distinction rather than
+the story I first told about it.
+
+**Lesson, and it is the same one this file keeps recording in new clothes:** a
+verification step that cannot fail is worse than none. This time it was subtler
+than usual — the step COULD fail, and did, but only for the one assertion that
+happened to require OCR to succeed. Everything else in the suite degraded to
+vacuous silently. **Ask what a check does when its INPUT is missing, not only
+what it does when the code is wrong.**
+
+**Second lesson, about me:** I had the failing log in front of me and read the
+first failure (`assert 0 == 1`) as confirmation of a theory I already liked,
+without reading the second (`assert '8602' in ''`) which contradicted it. The
+empty string was the whole answer and it was on screen the entire time.

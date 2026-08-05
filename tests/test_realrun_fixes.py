@@ -547,12 +547,18 @@ class TestOwnReportPageIsNotADrawing:
 
 def test_ocr_reads_the_drawing_not_our_own_markup():
     """A red box is drawn exactly on top of the text it flags, so rendering
-    annotations into the OCR input hides the very number being checked.
+    annotations into the OCR input hides the very number being checked. Our own
+    markup is not part of the drawing and must not be fed back in.
 
-    Caught by Windows CI: 8601-202-I passed on Linux and returned b_count 0 on
-    Windows, because the two tesseract builds coped differently with reading
-    through the highlight. The fix is not tuning OCR — it is not feeding our own
-    markup to it.
+    NOTE ON THE CAUSE — the first version of this docstring blamed the Windows
+    CI failure on tesseract failing to read through the highlight. That was
+    wrong, and the log said so plainly: the assertion read ``'8602' in ''``.
+    OCR had returned NOTHING, because the pytest step had no tesseract on PATH
+    at all (see conftest.py). Reading through the box was never the issue.
+
+    The change this test guards is still right on its own terms — re-checking an
+    already-marked-up copy has to read the drawing, not the annotations — so the
+    test stays. It just does not mean what it originally claimed to mean.
     """
     import fitz
 
@@ -567,3 +573,75 @@ def test_ocr_reads_the_drawing_not_our_own_markup():
         assert "8602" in text, "the wrong job number was hidden by its own box"
     finally:
         doc.close()
+
+
+class TestAMissingOcrEngineIsNotSilence:
+    """Windows CI ran the whole suite with NO tesseract on PATH for sixteen
+    builds. `choco install` cannot change the PATH of a step already running,
+    and the next step inherits the runner process environment rather than the
+    registry — so the pytest step never saw it. The build's own self-test passed
+    throughout, because the frozen exe carries tesseract inside it.
+
+    The product was fine. Its verification was hollow: `ocr_page` returned an
+    empty list, which is indistinguishable from "this page is blank", so every
+    OCR-dependent assertion examined nothing.
+    """
+
+    def test_a_reachable_engine_is_reported_as_reachable(self):
+        from autocheck.extract.ocr import ocr_available
+        ok, why = ocr_available()
+        assert ok, why
+        assert "tesseract" in why.lower()
+
+    def test_an_unreachable_engine_is_detected_not_swallowed(self, monkeypatch):
+        import pytesseract
+        from autocheck.extract import ocr as ocr_mod
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "no-such-binary")
+        ok, why = ocr_mod.ocr_available()
+        assert not ok
+        assert "not reachable" in why
+
+    def test_a_missing_engine_is_not_reported_as_a_blank_drawing(self, monkeypatch):
+        """"OCR produced no tokens" is a statement about the DRAWING. Saying it
+        when the engine is missing tells the user the sheet is empty when in
+        truth we never looked at it."""
+        import fitz
+        import pytesseract
+
+        from autocheck.extract.document import extract_sheet
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "no-such-binary")
+
+        path = "corpus/known_bad/8601-205-I REV 1 SHT 1 OF 1.pdf"
+        doc = fitz.open(path)
+        try:
+            sheet = extract_sheet(path, 0, doc[0])
+        finally:
+            doc.close()
+
+        notes = " ".join(sheet.extraction_notes)
+        assert "OCR engine unavailable" in notes, notes
+        assert "NOT read" in notes
+        # And it must still be unable to pass, exactly as before.
+        assert sheet.extraction_confidence <= 0.1
+
+    def test_the_suite_refuses_to_run_without_ocr(self):
+        """Guard the guard. A precondition that cannot stop the run is
+        decorative — which is precisely how sixteen green builds happened."""
+        import subprocess
+        import sys
+        import textwrap
+
+        script = textwrap.dedent("""
+            import sys
+            import pytesseract
+            pytesseract.pytesseract.tesseract_cmd = 'no-such-binary'
+            import pytest
+            sys.exit(pytest.main(['-q', '--no-header',
+                                  'tests/test_realrun_fixes.py']))
+        """)
+        r = subprocess.run([sys.executable, "-c", script],
+                           capture_output=True, text=True, timeout=300)
+        out = r.stdout + r.stderr
+        assert r.returncode != 0, out
+        assert "OCR is unavailable" in out, out
+        assert "no tests ran" in out, out

@@ -27,7 +27,7 @@ from ..models import (
 from . import bom as bom_mod
 from . import titleblock as tb_mod
 from ..report.summary_page import SUMMARY_MARKER
-from .ocr import ocr_page
+from .ocr import ocr_available, ocr_page
 
 # Any sheet at or below this reads as NEEDS_REVIEW upstream, never PASS.
 REVIEW_CONFIDENCE = 0.5
@@ -143,7 +143,13 @@ def extract_sheet(pdf_path: str, page_no: int, page) -> Sheet:
         sheet.extraction_confidence = 0.3
         notes.append("OCR - verify manually")
         if not sheet.text_spans:
-            notes.append("OCR produced no tokens")
+            # "The engine is missing" and "the page is blank" are different
+            # facts, and reporting the first as the second reads like a
+            # statement about the drawing. Either way the sheet is
+            # NEEDS_REVIEW — but the note has to say which.
+            ok, why = ocr_available()
+            notes.append("OCR produced no tokens" if ok
+                         else f"OCR engine unavailable ({why}) - this sheet was NOT read")
             sheet.extraction_confidence = 0.1
         if template is TemplateFamily.UNKNOWN:
             notes.append("unrecognized template")
