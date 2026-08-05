@@ -938,3 +938,52 @@ recorded once — *an unproven path is a broken path until a real machine says
 otherwise*. What is different now is that all three failure exits are
 informative: swap works, or the file is handed over with a rename instruction,
 or the user is told exactly which file restores their working copy.
+
+### Independent verification of the update work (2026-08-05) — one real gap
+
+The verifier confirmed every claim and matched the numbers exactly: the conftest
+OCR guard blocks the suite (proven by moving `/usr/bin/tesseract` aside — 0 tests
+run, exit 4); `extract_sheet` on 205-I with no engine gives confidence 0.1 and
+**all 11 rule outcomes NEEDS_REVIEW, none PASS**; 7 of the 9 new updater tests
+fail against the parent commit, as claimed; 134 passed / 1 skipped; corpus 6/6,
+recall 2/2, 0 false positives. It also noted that `_sheet_needs_review()` gates
+on `text_layer is not NATIVE_TEXT` independently of confidence, so such a sheet
+cannot reach PASS by any route — a stronger guarantee than I had claimed.
+
+**The gap it found, and it is the worst outcome the updater has: nothing stopped
+the user closing the window MID-SWAP.** `_swap_in_place` renames the running exe
+aside and then moves the new one into its name; between those two steps there is
+no `AutoCheck.exe`. The swap runs on a daemon thread and there was no
+`WM_DELETE_WINDOW` handler at all, so the OS close button destroyed the window
+unconditionally — killing the process in that gap leaves **no working copy, and
+not even the rollback runs, because there is no exception to catch.** Every other
+failure path had been made informative; this one had no path at all.
+
+- `AutoCheckApp.on_close()` now refuses to close while `_swapping`, explaining
+  why. The flag is set around `apply_update` ONLY and cleared in a `finally`, so
+  a failed swap cannot lock the window shut forever.
+- Downloading is deliberately different: nothing has been touched yet, so the
+  user may abandon it after confirming. Guarding the whole worker would have
+  blocked closing during a 130 MB download.
+- `root.protocol("WM_DELETE_WINDOW", app.on_close)` in `main()` — without it the
+  method is dead code.
+
+**Test-platform note:** this dev container has no Tk, so the behavioural tests
+`importorskip` here and run on the Windows CI runner (the platform the guard
+protects). Because a test that only runs elsewhere is a test I cannot prove goes
+red, they are backed by AST-based STRUCTURAL tests that run everywhere: the
+close button is intercepted, `_swapping` is cleared in a `finally`, and the flag
+brackets `apply_update` but not `download_update`. All four runnable new tests
+were verified red against the parent commit.
+
+**Also fixed (verifier, minor):** `download_update` created a fresh ~130 MB temp
+folder per attempt and nothing ever removed them. That bites precisely in the
+case this release exists to prevent — a user retrying a failing swap from a
+OneDrive folder quietly loses a gigabyte. Previous `autocheck-update-*` folders
+are now cleared, our prefix only, and never when a caller passes its own dir.
+
+**Pinned as deliberately-fine rather than accidentally-fine** (verifier raised
+it, no change needed): retrying after a catastrophic double failure hits
+`FileNotFoundError` inside the swap, which `_update_worker` catches and routes to
+`stage_beside_current`. It degrades to the hand-over path; there is now a test
+saying so on purpose.

@@ -92,6 +92,8 @@ class AutoCheckApp(ttk.Frame):
 
         self._update_info = None
         self._updating = False
+        # True only for the few moments the program file is being replaced.
+        self._swapping = False
 
         self._build()
         self.var_initials.trace_add("write", lambda *_: self._refresh_run_button())
@@ -387,7 +389,16 @@ class AutoCheckApp(ttk.Frame):
             # believing they updated.
             mark_pending_update(info)
             try:
-                apply_update(new)
+                # The swap renames the running program aside and then moves the
+                # new one into its name. Between those two steps there is no
+                # AutoCheck.exe, so the window must refuse to close — killing
+                # the process in that gap leaves no working copy at all, which
+                # is the single worst outcome this feature has.
+                self._swapping = True
+                try:
+                    apply_update(new)
+                finally:
+                    self._swapping = False
             except Exception as e:  # noqa: BLE001
                 # The swap failed. Do NOT strand the user: the download is
                 # verified and sound, so park it beside the current program
@@ -532,6 +543,37 @@ class AutoCheckApp(ttk.Frame):
             pass
         self.after(120, self._drain_queue)
 
+    def on_close(self) -> bool:
+        """Handle the window's close button. Returns True if closing is allowed.
+
+        **The swap is the one moment closing is genuinely dangerous.** It renames
+        the running program aside and then moves the new one into its name; in
+        between there is no AutoCheck.exe. Killing the process there leaves no
+        working copy — not even the rollback runs, because there is no exception
+        to catch. The gap is short, so refusing to close during it costs the user
+        a second and prevents the worst outcome the updater can produce.
+
+        Downloading is different: nothing has been touched yet, so the user may
+        abandon it — they are just asked to confirm, since it is a long download
+        they may not want to repeat.
+        """
+        if self._swapping:
+            messagebox.showwarning(
+                "Please wait — replacing the program file",
+                "AutoCheck is replacing its own program file right now.\n\n"
+                "This takes only a moment. Closing during it could leave you "
+                "with no working copy of AutoCheck, so please wait for it to "
+                "finish.")
+            return False
+        if self._updating and not messagebox.askokcancel(
+                "Stop the update?",
+                "AutoCheck is still downloading the update.\n\n"
+                "Closing now will abandon the download. Your current version "
+                "is unaffected."):
+            return False
+        self.master.destroy()
+        return True
+
     def _finish(self, result: RunResult) -> None:
         self._running = False
         self._result = result
@@ -627,7 +669,11 @@ def main() -> None:
         root.call("tk", "scaling", 1.2)
     except tk.TclError:
         pass
-    AutoCheckApp(root)
+    app = AutoCheckApp(root)
+    # Without this, the OS close button destroys the window unconditionally —
+    # including in the middle of the swap, when doing so leaves no working
+    # AutoCheck.exe at all.
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()
     # The update swap happens while the window is still up; the new copy is
     # started only now, so two AutoCheck windows are never open at once.

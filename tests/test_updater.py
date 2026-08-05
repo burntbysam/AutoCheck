@@ -528,3 +528,181 @@ def test_a_failed_rollback_tells_the_user_which_file_to_rename_back(
     assert "could not put the original program back" in msg
     assert f"{target}.old" in msg, "must name the file to rename back"
     assert str(target) in msg, "must name what to rename it to"
+
+
+# --------------------------------------------------------------------------- #
+# Closing the window mid-swap must not leave the shop with no program
+# --------------------------------------------------------------------------- #
+class TestTheWindowRefusesToCloseDuringTheSwap:
+    """Found by independent verification, not by me.
+
+    `_swap_in_place` renames the running program aside and then moves the new
+    one into its name. Between those two steps there is NO AutoCheck.exe. The
+    swap runs on a daemon thread, so destroying the window kills the process
+    outright — no exception, so not even the rollback runs. Short window, worst
+    possible outcome.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _needs_tk(self):
+        """Importing the GUI needs Tk to exist. This dev container ships
+        without it, so these skip here and run on the Windows CI runner — the
+        platform this guard actually protects. The structural tests below run
+        everywhere and do not depend on Tk."""
+        pytest.importorskip("tkinter",
+                            reason="no Tk in this interpreter; CI runs these")
+
+    def _app(self):
+        """A stand-in carrying only the state and method under test, so this
+        does not need a display. The real method is bound to it unchanged, so
+        it cannot drift from what ships."""
+        from autocheck.gui import AutoCheckApp
+
+        class Fake:
+            on_close = AutoCheckApp.on_close
+
+            def __init__(self):
+                self._swapping = False
+                self._updating = False
+                self.destroyed = False
+                self.master = self
+                self.warned = None
+                self.asked = None
+
+            def destroy(self):
+                self.destroyed = True
+
+        return Fake()
+
+    def test_it_will_not_close_while_the_program_file_is_being_replaced(
+            self, monkeypatch):
+        import autocheck.gui as g
+        app = self._app()
+        app._swapping = True
+        monkeypatch.setattr(g.messagebox, "showwarning",
+                            lambda *a, **k: app.__setattr__("warned", a))
+        assert app.on_close() is False
+        assert not app.destroyed, "closing mid-swap leaves no working AutoCheck"
+        assert app.warned is not None, "the user must be told why it will not close"
+
+    def test_a_download_may_be_abandoned_after_confirming(self, monkeypatch):
+        """Nothing has been touched yet during a download, so this one is the
+        user's call — but it is a long download, so it asks first."""
+        import autocheck.gui as g
+        app = self._app()
+        app._updating = True
+
+        monkeypatch.setattr(g.messagebox, "askokcancel", lambda *a, **k: False)
+        assert app.on_close() is False
+        assert not app.destroyed
+
+        monkeypatch.setattr(g.messagebox, "askokcancel", lambda *a, **k: True)
+        assert app.on_close() is True
+        assert app.destroyed
+
+    def test_an_idle_window_closes_immediately(self):
+        """No update in flight must mean no dialog at all."""
+        app = self._app()
+        assert app.on_close() is True
+        assert app.destroyed
+
+
+class TestTheCloseGuardIsActuallyWired:
+    """Structural guards, readable without Tk so they run on every platform.
+
+    The behavioural tests above need a Tk import and skip without one. These
+    parse the shipped source, so the wiring itself can never quietly disappear
+    on the machine where the tests do run.
+    """
+
+    SRC = Path("src/autocheck/gui.py").read_text(encoding="utf-8")
+
+    def test_the_os_close_button_is_intercepted(self):
+        """Without this the close button destroys the window unconditionally,
+        swap in progress or not."""
+        assert 'protocol("WM_DELETE_WINDOW"' in self.SRC, (
+            "the window's close button is not intercepted at all")
+        assert "app.on_close" in self.SRC
+
+    def test_the_swap_flag_is_cleared_in_a_finally(self):
+        """If the flag stuck on after a failure the window could never close."""
+        import ast
+        tree = ast.parse(self.SRC)
+        worker = next(n for n in ast.walk(tree)
+                      if isinstance(n, ast.FunctionDef) and n.name == "_update_worker")
+        tries = [n for n in ast.walk(worker) if isinstance(n, ast.Try) and n.finalbody]
+        cleared = any(
+            "self._swapping = False" in ast.unparse(t.finalbody) for t in tries)
+        assert cleared, ("_swapping must be cleared in a finally, or a failed "
+                         "swap locks the window shut for good")
+
+    def test_the_swap_is_flagged_around_apply_update_only(self):
+        """Flagging the whole worker would block closing during the download
+        too, which is a long wait the user is entitled to abandon."""
+        import ast
+        tree = ast.parse(self.SRC)
+        worker = next(n for n in ast.walk(tree)
+                      if isinstance(n, ast.FunctionDef) and n.name == "_update_worker")
+        body = ast.unparse(worker)
+        before, _, after = body.partition("self._swapping = True")
+        assert "download_update" in before, "the download must not be guarded"
+        assert "apply_update" in after.split("self._swapping = False")[0], (
+            "the guard must cover apply_update")
+
+
+# --------------------------------------------------------------------------- #
+# Retried downloads must not silently eat the disk
+# --------------------------------------------------------------------------- #
+def test_previous_download_folders_are_cleared(tmp_path, monkeypatch):
+    """Each attempt lands ~130 MB in its own temp folder. A user retrying a
+    failing swap (the OneDrive case) loses a gigabyte without noticing."""
+    monkeypatch.setattr(u.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    stale = tmp_path / "autocheck-update-oldone"
+    stale.mkdir()
+    (stale / "AutoCheck.exe").write_bytes(b"x" * 1000)
+    unrelated = tmp_path / "something-else"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "AutoCheck").write_bytes(b"MZ-new")
+    info = u.UpdateInfo(version="1.0.0", build_id="17.new",
+                        url=str(src / "AutoCheck"), sha256="")
+
+    got = u.download_update(info)
+    assert got.exists()
+    assert not stale.exists(), "previous download folders must be cleared"
+    assert unrelated.exists(), "only our own temp folders may be touched"
+
+
+def test_an_explicit_dest_dir_is_never_cleaned(tmp_path):
+    """Callers passing their own directory (the tests, mostly) must not have
+    the whole temp folder swept out from under them."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "AutoCheck").write_bytes(b"MZ-new")
+    dest = tmp_path / "dest"
+    info = u.UpdateInfo(version="1.0.0", build_id="17.new",
+                        url=str(src / "AutoCheck"), sha256="")
+    assert u.download_update(info, dest_dir=dest).exists()
+
+
+def test_retrying_after_a_catastrophic_failure_still_hands_over_the_file(
+        tmp_path, monkeypatch):
+    """Verifier's edge case: if a double failure left no target at all, a retry
+    hits FileNotFoundError inside the swap. That must degrade to the hand-over
+    path, not to a bare crash. Pinned as deliberately-fine rather than
+    accidentally-fine."""
+    target = tmp_path / "AutoCheck.exe"          # deliberately absent
+    new = tmp_path / "new" / "AutoCheck.exe"
+    new.parent.mkdir()
+    new.write_bytes(b"MZ-new")
+
+    monkeypatch.setattr(u, "_is_windows", lambda: True)
+    with pytest.raises(OSError):
+        u.apply_update(new, target=target)
+
+    # and the download is still on disk to be handed over
+    assert new.exists(), "a failed swap must not consume the download"

@@ -124,9 +124,31 @@ def check_for_update() -> UpdateInfo | None:
         return None
 
 
+_TMP_PREFIX = "autocheck-update-"
+
+
+def _clear_old_downloads() -> None:
+    """Delete temp folders left by previous download attempts.
+
+    Each attempt lands ~130 MB in its own temp folder and nothing removed them.
+    That matters precisely in the case this release is trying to head off: a user
+    whose swap keeps failing (a OneDrive folder, say) retries several times and
+    quietly loses a gigabyte of disk. Only our own prefix is touched, and a
+    failure to tidy up must never stop an update.
+    """
+    try:
+        for d in Path(tempfile.gettempdir()).glob(f"{_TMP_PREFIX}*"):
+            if d.is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+    except Exception:  # noqa: BLE001 - housekeeping is never worth a failure
+        pass
+
+
 def download_update(info: UpdateInfo, dest_dir: str | Path | None = None) -> Path:
     """Download the new binary and verify its SHA256. Raises on mismatch."""
-    dest_dir = Path(dest_dir) if dest_dir else Path(tempfile.mkdtemp(prefix="autocheck-update-"))
+    if dest_dir is None:
+        _clear_old_downloads()
+    dest_dir = Path(dest_dir) if dest_dir else Path(tempfile.mkdtemp(prefix=_TMP_PREFIX))
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / ("AutoCheck.exe" if os.name == "nt" else "AutoCheck")
 
