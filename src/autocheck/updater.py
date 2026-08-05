@@ -177,18 +177,25 @@ def _pending_path() -> Path:
     return settings_path().with_name("pending_update.json")
 
 
-def mark_pending_update(info: UpdateInfo) -> None:
+def mark_pending_update(info: UpdateInfo, staged: str | Path | None = None) -> None:
     """Record which build we are about to install, so the next start can check.
 
     Without this, a swap that fails leaves the user on the old version with the
     app cheerfully reporting "update installed" — which is exactly what happened
     on Sam's PC. A silent no-op is the one outcome an updater must never have.
+
+    ``staged`` records that the verified download was parked next to the program
+    for a manual rename. Without it the next start tells the user to download
+    130 MB again over a shop connection while a checked copy is already sitting
+    beside the exe — advice that is both wrong and expensive.
     """
     try:
         p = _pending_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"build_id": info.build_id,
-                                 "version": info.version}), encoding="utf-8")
+        data = {"build_id": info.build_id, "version": info.version}
+        if staged:
+            data["staged"] = str(staged)
+        p.write_text(json.dumps(data), encoding="utf-8")
     except Exception:  # noqa: BLE001 - never block an update on bookkeeping
         pass
 
@@ -213,19 +220,42 @@ def check_pending_update() -> str | None:
         return None
     log = update_log_path()
     detail = f"\n\nDetails were written to:\n{log}" if log.exists() else ""
-    return (
+
+    head = (
         f"The last update did not take effect.\n\n"
         f"AutoCheck tried to install {data.get('version', '?')} "
         f"(build {expected}) but is still running build {build_id()}. "
         f"Your existing version is unchanged and safe to use.\n\n"
+    )
+
+    # If the download was parked beside the program, finishing is a rename.
+    # Say THAT, rather than sending the user back for another 130 MB.
+    staged = str(data.get("staged") or "")
+    if staged and Path(staged).exists():
+        current = Path(sys.executable).name if sys.executable else "AutoCheck.exe"
+        return (
+            f"{head}"
+            f"The new version is already downloaded and checked. It is here:\n"
+            f"{staged}\n\n"
+            f"To finish: close AutoCheck, delete {current}, then rename "
+            f"{Path(staged).name} to {current}.\n\n"
+            f"{running_location_advice()}"
+            f"{detail}"
+        )
+
+    return (
+        f"{head}"
         f"{running_location_advice()}"
         f"Downloading AutoCheck.exe again by hand always works."
         f"{detail}"
     )
 
 
-def running_location_advice() -> str:
-    """Plain-language warning when AutoCheck is somewhere updates struggle.
+def hostile_location() -> tuple[str, str]:
+    """Is AutoCheck running somewhere that fights the update swap?
+
+    Returns ``(kind, folder)``, or ``("", "")`` when the location looks fine.
+    ``kind`` is plain language for a shop floor, not a code.
 
     Sam's copy lives on a OneDrive-synced Desktop
     (``C:\\Users\\...\\OneDrive - nVent Management Company\\Desktop``). A synced
@@ -238,12 +268,42 @@ def running_location_advice() -> str:
     # which silently turned this advice off under test.
     exe = str(sys.executable or "")
     if not exe:
-        return ""
+        return "", ""
     cut = max(exe.rfind("\\"), exe.rfind("/"))
     where = exe[:cut] if cut > 0 else exe
     low = where.lower()
-    if "onedrive" in low or where.startswith("\\\\"):
-        kind = "a OneDrive folder" if "onedrive" in low else "a network location"
+    if "onedrive" in low:
+        return "a OneDrive folder", where
+    if where.startswith("\\\\"):
+        return "a network location", where
+    return "", ""
+
+
+def location_warning() -> str:
+    """Forward-looking warning, shown BEFORE the user starts an update.
+
+    The advice below was reactive: it appeared only once an update had already
+    failed, by which point the user had spent a 130 MB download over a shop
+    connection to be told their folder was the problem. AutoCheck knows the
+    answer the moment it starts, and moving the file takes ten seconds — so say
+    it while it still saves the trip. Empty string when the location is fine, so
+    the ordinary case shows nothing at all.
+    """
+    kind, where = hostile_location()
+    if not kind:
+        return ""
+    return (
+        f"AutoCheck is running from {kind}, where updates often fail:\n"
+        f"{where}\n\n"
+        f"Move AutoCheck.exe to a plain local folder — for example "
+        f"C:\\AutoCheck — before updating."
+    )
+
+
+def running_location_advice() -> str:
+    """Plain-language explanation AFTER an update did not take effect."""
+    kind, where = hostile_location()
+    if kind:
         return (
             f"AutoCheck is running from {kind}:\n{where}\n\n"
             f"That is very likely the reason. A synced or network folder can "
@@ -313,7 +373,22 @@ def _swap_in_place(new_binary: Path, target: Path) -> None:
         shutil.move(str(new_binary), str(target))
     except Exception:
         log_step("FAILED to install; rolling back")
-        os.replace(old, target)
+        try:
+            os.replace(old, target)
+        except Exception as rollback_error:  # noqa: BLE001
+            # The one genuinely catastrophic outcome: the program has been
+            # renamed out of the way and the new one could not take its place,
+            # so there is now NO AutoCheck.exe. Never let this surface as the
+            # generic "update failed" — the user has to be told exactly which
+            # file to rename back, or the tool is simply gone.
+            log_step(f"ROLLBACK FAILED: {rollback_error}")
+            raise RuntimeError(
+                f"AutoCheck could not install the update AND could not put the "
+                f"original program back.\n\n"
+                f"Your original program is safe, but it has been renamed. To "
+                f"restore it, rename:\n  {old}\nback to:\n  {target}\n\n"
+                f"(Rollback error: {rollback_error})"
+            ) from rollback_error
         raise
     log_step("swapped OK")
 

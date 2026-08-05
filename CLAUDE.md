@@ -888,3 +888,53 @@ what it does when the code is wrong.**
 first failure (`assert 0 == 1`) as confirmation of a theory I already liked,
 without reading the second (`assert '8602' in ''`) which contradicted it. The
 empty string was the whole answer and it was on screen the entire time.
+
+## Addressing the update issue, with build 17 live (2026-08-05)
+
+**CI run #17 is GREEN and `17.db705cc` is published** — verified against the live
+manifest, not assumed: `curl` of the shipping `latest.json` returns build_id
+`17.db705cc`, sha256 `96f1ffbe…`, 135.9 MB. Sam is on `14.e161133`, so the
+banner will offer it. Builds 15 and 16 never existed as artifacts, which is the
+whole of "not seeing a new version".
+
+Build 14 already contains BOTH the in-process swap (13) and the
+`stage_beside_current` fallback (14), and **neither has ever run on Sam's
+machine** — every field failure so far predates them or was build 10 trying to
+install 12. So 14 → 17 is the first genuine test of the rewritten updater.
+Rather than wait for it, three defects were found by reading the path end to end:
+
+**1. The folder warning was purely REACTIVE.** `running_location_advice()` was
+only ever reached from `check_pending_update()` — i.e. after an update had
+already failed, after a 130 MB download over a shop connection. AutoCheck knows
+`sys.executable` is on a OneDrive path the moment it starts, and moving the file
+takes ten seconds. Split into `hostile_location()` (the predicate) +
+`location_warning()` (forward-looking, shown in the update banner beside the
+"Update now" button) + the existing post-failure advice. **`location_warning()`
+returns "" for an ordinary local folder** — a warning that always fires is one
+nobody reads, which is the lesson the PARTIAL banner already taught.
+
+**2. A staged update sent the user back for another download.** When the swap
+fails, the verified binary is parked beside the exe as `AutoCheck-new.exe` and
+the user is told to rename it. But `mark_pending_update()` had already been
+written WITHOUT that fact, so the next start said "Downloading AutoCheck.exe
+again by hand always works" — advice that is both wrong and expensive when a
+checked copy is sitting right there. The marker now carries `staged`, and the
+next-start message names the file and the rename. It falls back to the old text
+if the staged file has since gone.
+
+**3. A failed ROLLBACK was reported as a generic failure.** `_swap_in_place`
+moves the running exe aside, then moves the new one in; on failure it rolls
+back. If that rollback ALSO fails there is **no AutoCheck.exe at all** — the one
+outcome that leaves the shop with no tool. It raised the bare `OSError`. It now
+raises a message naming the exact `.old` file and what to rename it back to.
+
+All three were verified to go red against the previous code before committing
+(7 of the 9 new tests fail on the old source; the other two are deliberate
+regression guards on behaviour that must NOT change).
+
+**Still unproven, and it stays unproven until a real machine says otherwise:**
+the in-process swap itself. The honest position is the one this file has already
+recorded once — *an unproven path is a broken path until a real machine says
+otherwise*. What is different now is that all three failure exits are
+informative: swap works, or the file is handed over with a rename instruction,
+or the user is told exactly which file restores their working copy.

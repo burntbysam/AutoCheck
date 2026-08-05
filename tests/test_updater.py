@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import autocheck.updater as u
 from autocheck.updater import (
     check_for_update, download_update, update_url, verify_update,
 )
@@ -397,3 +398,133 @@ class TestStagingFallback:
         blocked.write_text("not a directory", encoding="utf-8")
         monkeypatch.setattr(Path, "home", staticmethod(lambda: blocked / "h"))
         assert stage_beside_current(new, blocked / "AutoCheck.exe") is None
+
+
+# --------------------------------------------------------------------------- #
+# Say the folder is a problem BEFORE the download, not after the swap fails
+# --------------------------------------------------------------------------- #
+class TestLocationWarningIsForwardLooking:
+    """running_location_advice() only ever appeared once an update had already
+    failed — after a 130 MB download over a shop connection. AutoCheck knows the
+    answer at startup and moving the file takes ten seconds."""
+
+    def test_a_onedrive_folder_is_named_before_updating(self, monkeypatch):
+        monkeypatch.setattr(
+            u.sys, "executable",
+            r"C:\Users\E3051350\OneDrive - nVent Management Company\Desktop\AutoCheck.exe")
+        warn = u.location_warning()
+        assert "OneDrive" in warn
+        assert "C:\\AutoCheck" in warn, "must say where to put it"
+
+    def test_a_network_share_is_named_before_updating(self, monkeypatch):
+        monkeypatch.setattr(u.sys, "executable",
+                            r"\\fileserver\tools\autocheck\AutoCheck.exe")
+        assert "network location" in u.location_warning()
+
+    def test_an_ordinary_local_folder_says_nothing_at_all(self, monkeypatch):
+        """The ordinary case must be silent. A warning that always shows is
+        one nobody reads — the run-summary PARTIAL banner taught us that."""
+        monkeypatch.setattr(u.sys, "executable", r"C:\AutoCheck\AutoCheck.exe")
+        assert u.location_warning() == ""
+
+    def test_the_post_failure_advice_still_works(self, monkeypatch):
+        """Both callers share hostile_location(); neither may regress."""
+        monkeypatch.setattr(u.sys, "executable",
+                            r"C:\Users\x\OneDrive\Desktop\AutoCheck.exe")
+        assert "OneDrive" in u.running_location_advice()
+        monkeypatch.setattr(u.sys, "executable", r"C:\AutoCheck\AutoCheck.exe")
+        assert "could not be replaced" in u.running_location_advice()
+
+
+# --------------------------------------------------------------------------- #
+# A staged update must not send the user back for another download
+# --------------------------------------------------------------------------- #
+class TestPendingUpdateKnowsAboutAStagedFile:
+    def _pending_in(self, tmp_path, monkeypatch):
+        p = tmp_path / "pending_update.json"
+        monkeypatch.setattr(u, "_pending_path", lambda: p)
+        return p
+
+    def test_it_points_at_the_file_already_downloaded(self, tmp_path, monkeypatch):
+        self._pending_in(tmp_path, monkeypatch)
+        staged = tmp_path / "AutoCheck-new.exe"
+        staged.write_bytes(b"MZ")
+        monkeypatch.setattr(u, "build_id", lambda: "14.old")
+        u.mark_pending_update(
+            u.UpdateInfo(version="1.0.0", build_id="17.new", url="x", sha256=""),
+            staged=staged)
+
+        msg = u.check_pending_update()
+        assert msg is not None
+        assert str(staged) in msg, "must name the file that is already there"
+        assert "rename" in msg.lower()
+        assert "Downloading AutoCheck.exe again" not in msg, (
+            "a verified copy is already beside the exe - do not ask for another")
+
+    def test_without_a_staged_file_it_still_says_download_again(self, tmp_path, monkeypatch):
+        self._pending_in(tmp_path, monkeypatch)
+        monkeypatch.setattr(u, "build_id", lambda: "14.old")
+        u.mark_pending_update(
+            u.UpdateInfo(version="1.0.0", build_id="17.new", url="x", sha256=""))
+        msg = u.check_pending_update()
+        assert msg and "Downloading AutoCheck.exe again" in msg
+
+    def test_a_staged_path_that_has_since_gone_falls_back(self, tmp_path, monkeypatch):
+        """The user may have already used it, or cleaned it up."""
+        self._pending_in(tmp_path, monkeypatch)
+        monkeypatch.setattr(u, "build_id", lambda: "14.old")
+        u.mark_pending_update(
+            u.UpdateInfo(version="1.0.0", build_id="17.new", url="x", sha256=""),
+            staged=tmp_path / "gone.exe")
+        msg = u.check_pending_update()
+        assert msg and "Downloading AutoCheck.exe again" in msg
+
+    def test_a_successful_update_still_says_nothing(self, tmp_path, monkeypatch):
+        self._pending_in(tmp_path, monkeypatch)
+        monkeypatch.setattr(u, "build_id", lambda: "17.new")
+        u.mark_pending_update(
+            u.UpdateInfo(version="1.0.0", build_id="17.new", url="x", sha256=""),
+            staged=tmp_path / "AutoCheck-new.exe")
+        assert u.check_pending_update() is None
+
+
+# --------------------------------------------------------------------------- #
+# The catastrophic case: no executable left at all
+# --------------------------------------------------------------------------- #
+def test_a_failed_rollback_tells_the_user_which_file_to_rename_back(
+        tmp_path, monkeypatch):
+    """If the program is renamed aside and the new one cannot take its place,
+    and the rollback ALSO fails, there is no AutoCheck.exe. That must never
+    surface as a generic "update failed" - it is the only outcome that leaves
+    the user with no working tool."""
+    target = tmp_path / "AutoCheck.exe"
+    target.write_bytes(b"MZ-old")
+    new = tmp_path / "new" / "AutoCheck.exe"
+    new.parent.mkdir()
+    new.write_bytes(b"MZ-new")
+
+    def no_move(*a, **k):
+        raise OSError("access denied")
+
+    def no_rollback(*a, **k):
+        raise OSError("rollback denied")
+
+    monkeypatch.setattr(u.shutil, "move", no_move)
+    real_replace = u.os.replace
+    calls = {"n": 0}
+
+    def replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_replace(src, dst)   # the move-aside succeeds
+        return no_rollback()                # the rollback does not
+
+    monkeypatch.setattr(u.os, "replace", replace)
+
+    with pytest.raises(RuntimeError) as exc:
+        u._swap_in_place(new, target)
+
+    msg = str(exc.value)
+    assert "could not put the original program back" in msg
+    assert f"{target}.old" in msg, "must name the file to rename back"
+    assert str(target) in msg, "must name what to rename it to"

@@ -30,7 +30,8 @@ from .pipeline import RunResult, run_check
 from .settings import load_settings, save_settings
 from .updater import (apply_update, check_for_update, check_pending_update,
                       cleanup_old_binary, download_update, finish_update,
-                      mark_pending_update, stage_beside_current, verify_update)
+                      location_warning, mark_pending_update,
+                      stage_beside_current, verify_update)
 from .version import version_string
 
 APP_TITLE = "AutoCheck — Drawing QC"
@@ -143,6 +144,13 @@ class AutoCheckApp(ttk.Frame):
         self.btn_update.grid(row=0, column=1, padx=8)
         ttk.Button(self.update_bar, text="Not now",
                    command=lambda: self.update_bar.grid_remove()).grid(row=0, column=2)
+        # Warn about a hostile folder BEFORE the download, not after the swap
+        # fails. Blank and invisible unless the location is genuinely a problem.
+        self.lbl_update_where = ttk.Label(self.update_bar, text="",
+                                          foreground=COL_REVIEW, justify="left")
+        self.lbl_update_where.grid(row=1, column=0, columnspan=3, sticky="w",
+                                   pady=(4, 0))
+        self.lbl_update_where.grid_remove()
         row += 1
 
         # ---- Inputs
@@ -387,6 +395,10 @@ class AutoCheckApp(ttk.Frame):
                 # download.
                 staged = stage_beside_current(new)
                 if staged:
+                    # Re-record the pending marker WITH the staged path, so a
+                    # restart before the rename points at the file that is
+                    # already there instead of asking for it again.
+                    mark_pending_update(info, staged=staged)
                     self._queue.put(("update_manual", (staged, str(e))))
                 else:
                     self._queue.put(("update_failed", str(e)))
@@ -472,6 +484,10 @@ class AutoCheckApp(ttk.Frame):
                     self._update_info = payload
                     self.lbl_update.configure(
                         text=f"A newer version is available: {payload.label}")
+                    where = location_warning()
+                    if where:
+                        self.lbl_update_where.configure(text=where)
+                        self.lbl_update_where.grid()
                     self.update_bar.grid()
                 elif kind == "update_status":
                     self.lbl_update.configure(text=str(payload))
