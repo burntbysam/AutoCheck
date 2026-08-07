@@ -1051,3 +1051,67 @@ remains the one unverified catch. Do not claim 3/3 recall without it.
 em dashes as `·` — base-14 `helv` substituting the glyph in `insert_text`. This
 is NOT the cp1252 mojibake from run 1: the red markups on the drawing itself
 carry a proper em dash, and the page is legible. Flagged rather than changed.
+
+## The update that could not START (Sam, 2026-08-07) — and the bootstrap trap
+
+Sam moved `AutoCheck.exe` off the OneDrive Desktop to a plain `C:\` folder (the
+thing the previous entry asked for) and the update still failed — but in a NEW
+way. Two dialogs:
+
+```
+Failed to execute script 'launcher' due to unhandled exception:
+No module named 'pydantic_core._pydantic_core'
+...
+Warning: Failed to remove temporary directory:
+C:\Users\E3051350\AppData\Local\Temp\_MEI176362
+```
+
+**I suspected my own packaging change first and was WRONG — say so plainly.**
+Build 17 was the first build after I added Tesseract's directory to
+`GITHUB_PATH` (so pytest could find it, per the entry above). PyInstaller walks
+`PATH` hunting dependent DLLs, so a plausible story was that Tesseract's DLLs
+had been pulled in and collided with something. Checked instead of theorised:
+downloaded the published binary and read its archive.
+`pydantic_core\_pydantic_core.cp312-win_amd64.pyd` **is present**, along with
+fitz, tesseract.exe, `_tkinter`, libtesseract and `rules\defs`, and there are
+ZERO stray Tesseract DLLs at the bundle root. The build is sound and the
+`GITHUB_PATH` change is exonerated.
+
+**So the module was IN the file and absent when Python imported it — a failure
+AFTER extraction.** A onefile executable unpacks its whole ~130 MB payload into
+`%TEMP%` on every start. That extraction does not fail cleanly when it runs out
+of room: it leaves files missing and Python reports whichever module it happened
+to lose. The name in the error is arbitrary; the cause is the drive. The failure
+to remove `_MEI176362` is the corroborating symptom.
+
+**Why Sam's %TEMP% would be unusually full is our own doing, and it is a
+bootstrap trap.** Every failed update attempt over the previous week left a
+~130 MB folder behind. `_clear_old_downloads()` fixes that — and it landed in
+build 18, which he cannot install because of the very problem it fixes. Same
+structural point already recorded once: *the code that performs an update is the
+code already running, not the code being installed.* Antivirus stripping a Rust
+`.pyd` out of the extraction folder is the other candidate that fits the same
+evidence; both are checkable by the user in about a minute.
+
+Fixes (neither helps Sam's CURRENT copy — that is the trap — but both stop it
+recurring):
+- **`_check_room_for()` refuses a download the machine has no room to finish**,
+  using the size CI has always published in `latest.json` but which `UpdateInfo`
+  was silently dropping on the floor. It names the drive and the shortfall
+  instead of failing incomprehensibly two steps later. An unknown size or a
+  failed probe never blocks an update — absence of information is not a reason
+  to refuse when the checksum and self-test still gate the install.
+- **"could not start at all" is no longer reported as "failed its own
+  self-test".** Different causes, different fixes: the old wording sent the user
+  hunting for a bad build when the real problem was their disk or their AV. A
+  genuinely broken build (runs, reports FAILED) is still called one — both
+  directions are pinned by tests.
+
+**The safety gate worked.** The update was REFUSED, not half-installed; build 14
+was untouched and kept checking drawings. That is the design behaving correctly
+under a failure nobody had anticipated.
+
+**Test-fixture lesson:** `_publish()` in `tests/test_updater.py` did not write a
+`size` field, so the new check would have been tested against a manifest shape
+that never ships. The fixture now mirrors what CI actually publishes. A fixture
+that drifts from the real artifact tests nothing.

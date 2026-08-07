@@ -38,6 +38,10 @@ def _publish(tmp_path, *, build_id="99.newbuild", sha_override=None,
     manifest.write_text(json.dumps({
         "version": "1.0.0", "build_id": build_id, "sha256": sha,
         "url": name, "notes": "test",
+        # CI publishes the size, and the updater uses it to check there is room
+        # to unpack. The fixture must mirror the real manifest or the check is
+        # tested against a shape that never ships.
+        "size": binary.stat().st_size,
     }))
     os.environ["AUTOCHECK_UPDATE_URL"] = str(manifest)
     return src, binary
@@ -706,3 +710,87 @@ def test_retrying_after_a_catastrophic_failure_still_hands_over_the_file(
 
     # and the download is still on disk to be handed over
     assert new.exists(), "a failed swap must not consume the download"
+
+
+# --------------------------------------------------------------------------- #
+# A onefile build unpacks itself to run, so it needs room BEFORE the download
+# --------------------------------------------------------------------------- #
+class TestThereIsRoomToInstall:
+    """From Sam's PC, build 21: 'No module named pydantic_core._pydantic_core'
+    out of a binary whose archive demonstrably CONTAINS that module, alongside
+    PyInstaller failing to remove its own _MEI temp directory.
+
+    A onefile executable extracts its whole payload into %TEMP% on every start.
+    That extraction does not fail cleanly when the disk is full — it leaves
+    files missing, and Python reports whichever module it happened to lose. The
+    error names a module; the cause is the drive.
+    """
+
+    def test_it_refuses_when_the_temp_drive_is_too_small(self, tmp_path, monkeypatch):
+        import shutil as sh
+        monkeypatch.setattr(u.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            u.shutil, "disk_usage",
+            lambda p: sh._ntuple_diskusage(total=10**9, used=10**9, free=50 * 10**6))
+        info = u.UpdateInfo(version="1.0.0", build_id="22.x", sha256="",
+                            url="unused", size=135_902_683)
+        with pytest.raises(RuntimeError, match="Not enough free space"):
+            u.download_update(info)
+
+    def test_the_message_names_the_drive_and_the_shortfall(self, tmp_path, monkeypatch):
+        import shutil as sh
+        monkeypatch.setattr(u.shutil, "disk_usage",
+                            lambda p: sh._ntuple_diskusage(total=10**9, used=10**9,
+                                                           free=50 * 10**6))
+        with pytest.raises(RuntimeError) as exc:
+            u._check_room_for(135_902_683, tmp_path)
+        msg = str(exc.value)
+        assert str(tmp_path) in msg, "must name where the space is needed"
+        assert "0.1 GB free" in msg and "0.4 GB is needed" in msg
+        assert "_MEI" in msg, "must say what is safe to delete"
+
+    def test_plenty_of_room_is_silent(self, tmp_path):
+        u._check_room_for(135_902_683, tmp_path)   # must not raise
+
+    def test_an_unknown_size_never_blocks_an_update(self, tmp_path):
+        """Older manifests carry no size. Absence of information is not a
+        reason to refuse — the checksum and self-test still gate the install."""
+        u._check_room_for(0, tmp_path)
+
+    def test_a_failed_probe_never_blocks_an_update(self, tmp_path, monkeypatch):
+        def boom(_p):
+            raise OSError("cannot stat")
+        monkeypatch.setattr(u.shutil, "disk_usage", boom)
+        u._check_room_for(135_902_683, tmp_path)
+
+    def test_the_published_size_is_carried_from_the_manifest(self, tmp_path):
+        """The check is worthless if the size never arrives."""
+        src, _binary = _publish(tmp_path, build_id="22.sized")
+        info = check_for_update()
+        assert info is not None
+        assert info.size > 0, "size must be read from latest.json"
+
+
+def test_a_build_that_cannot_start_is_reported_as_such(tmp_path, monkeypatch):
+    """'Failed its self-test' and 'could not start at all' have different
+    fixes. Reporting the second as the first sends the user hunting for a bad
+    build when the real problem is their disk or their antivirus."""
+    _fake_run(monkeypatch, 1,
+              "Failed to execute script 'launcher' due to unhandled exception:\n"
+              "ModuleNotFoundError: No module named 'pydantic_core._pydantic_core'\n")
+    ok, detail = verify_update(tmp_path / "AutoCheck.exe")
+    assert not ok
+    assert "could not start" in detail
+    assert "Temp" in detail
+    assert "disk space" in detail or "security software" in detail
+    assert "self-test" not in detail, "that framing points at the wrong culprit"
+
+
+def test_a_genuinely_bad_build_is_still_called_a_bad_build(tmp_path, monkeypatch):
+    """The opposite direction: a build that RUNS but reports failure — e.g. one
+    that lost its rules — must still be named as such. That is the gate this
+    whole mechanism exists for."""
+    _fake_run(monkeypatch, 1, "AutoCheck self-test\n  rules: 0\nRESULT: FAILED\n")
+    ok, detail = verify_update(tmp_path / "AutoCheck.exe")
+    assert not ok
+    assert "self-test" in detail

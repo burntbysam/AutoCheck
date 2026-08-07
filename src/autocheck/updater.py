@@ -66,6 +66,10 @@ class UpdateInfo:
     sha256: str
     url: str
     notes: str = ""
+    # Published by CI in latest.json. Used to refuse a download the machine has
+    # no room to unpack — a onefile build extracts itself on every start, and a
+    # part-extracted build fails with a confusing missing-module error.
+    size: int = 0
 
     @property
     def label(self) -> str:
@@ -119,6 +123,7 @@ def check_for_update() -> UpdateInfo | None:
             sha256=str(data.get("sha256") or "").lower(),
             url=url,
             notes=str(data.get("notes") or ""),
+            size=int(data.get("size") or 0),
         )
     except Exception:  # noqa: BLE001 - offline is normal, not an error
         return None
@@ -144,10 +149,49 @@ def _clear_old_downloads() -> None:
         pass
 
 
+# A onefile build must UNPACK itself into %TEMP% before it can run, so the temp
+# drive needs room for the download AND a full extraction, with headroom. ~3x.
+_SPACE_FACTOR = 3
+
+
+def _check_room_for(size: int, where: Path) -> None:
+    """Refuse to start a download the machine has no room to finish.
+
+    A PyInstaller onefile executable extracts its whole payload into %TEMP% on
+    every start. If that extraction runs out of space it does NOT fail cleanly —
+    it leaves some files missing, and Python then reports whichever module it
+    happened to lose. On Sam's PC that surfaced as
+    ``No module named 'pydantic_core._pydantic_core'`` from a binary whose
+    archive demonstrably contains that module, plus PyInstaller failing to
+    remove its own _MEI temp directory afterwards.
+
+    Checking first turns "the update is mysteriously broken" into a sentence
+    naming the drive and the shortfall.
+    """
+    if not size:
+        return
+    need = size * _SPACE_FACTOR
+    try:
+        free = shutil.disk_usage(where).free
+    except Exception:  # noqa: BLE001 - never block an update on a failed probe
+        return
+    if free < need:
+        raise RuntimeError(
+            f"Not enough free space to install the update.\n\n"
+            f"{where} has {free / 1e9:.1f} GB free; about "
+            f"{need / 1e9:.1f} GB is needed (the update unpacks itself before "
+            f"it can run).\n\n"
+            f"Free up some space and try again. Deleting old "
+            f"'autocheck-update-*' and '_MEI*' folders in your Temp folder is "
+            f"usually enough."
+        )
+
+
 def download_update(info: UpdateInfo, dest_dir: str | Path | None = None) -> Path:
     """Download the new binary and verify its SHA256. Raises on mismatch."""
     if dest_dir is None:
         _clear_old_downloads()
+        _check_room_for(info.size, Path(tempfile.gettempdir()))
     dest_dir = Path(dest_dir) if dest_dir else Path(tempfile.mkdtemp(prefix=_TMP_PREFIX))
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / ("AutoCheck.exe" if os.name == "nt" else "AutoCheck")
@@ -180,6 +224,21 @@ def verify_update(binary: Path) -> tuple[bool, str]:
         return False, f"the update could not be run ({type(e).__name__}: {e})"
     out = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
+        # "Failed its self-test" and "could not start at all" are different
+        # problems with different fixes, and reporting the second as the first
+        # sends the user hunting for a bad build. A missing module from a binary
+        # whose archive contains it means the onefile extraction into %TEMP% did
+        # not complete — out of disk space, or security software removing files
+        # from the extraction folder.
+        if "ModuleNotFoundError" in out or "Failed to execute script" in out:
+            return False, (
+                "the update could not start on this PC. It unpacks itself into "
+                "your Temp folder to run, and that did not complete.\n\n"
+                "Most often this is (a) not enough free disk space, or "
+                "(b) security software removing files from the Temp folder. "
+                "Clearing old 'autocheck-update-*' and '_MEI*' folders in Temp "
+                "and trying again usually fixes it"
+            )
         return False, f"the update failed its own self-test (exit {proc.returncode})"
     if "RESULT: OK" not in out:
         return False, "the update did not report a passing self-test"
