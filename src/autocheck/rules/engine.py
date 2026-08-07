@@ -214,4 +214,75 @@ def evaluate_document(sheets, ctx, rules: list[RuleDef] | None = None) -> Docume
     report = DocumentReport(source_path=source)
     for sheet in drawings:
         report.page_reports.append(evaluate_sheet(sheet, ctx, rules, doc))
+    _evaluate_document_rules(drawings, ctx, rules, doc, report)
     return report
+
+
+def _evaluate_document_rules(drawings, ctx, rules, doc, report) -> None:
+    """Run rules scoped to the whole document, once.
+
+    Some fields are printed once per SET rather than once per sheet — the FAB
+    form carries ``Customer:`` only on its second-to-last page. Asking such a
+    question per page raises a false alarm on every page that legitimately does
+    not carry the field. These rules see all the sheets and answer once.
+
+    The outcome is attached to the page the finding actually belongs to, so the
+    markup lands on the right sheet and ``is_clean`` still accounts for it.
+    """
+    if not drawings:
+        return
+    by_page = {pr.page_no: pr for pr in report.page_reports}
+    first = report.page_reports[0]
+
+    for rule in rules:
+        if not (rule.enabled and rule.is_document_scoped):
+            continue
+
+        # Applicability is decided HERE, exactly as it is for page-scoped rules,
+        # and a rule that applies to nothing records NOTHING. Letting the
+        # primitive answer "no applicable sheets" produced an affirmative PASS
+        # that had examined zero sheets — a fab rule reporting a clean result on
+        # a main-template drawing it never looked at. That is the hollow pass
+        # this project keeps re-learning, and it does not get to come back
+        # through a new door.
+        applicable = [s for s in drawings if rule.applies_to_document_sheet(s)]
+        if not applicable:
+            continue
+
+        if rule.required_context and not ctx.has(*rule.required_context):
+            missing = [f for f in rule.required_context if not ctx.has(f)]
+            first.outcomes.append(
+                CheckOutcome(
+                    rule_id=rule.id, page_no=first.page_no, status=Status.NEEDS_REVIEW,
+                    skipped_reason=f"missing reference data: {', '.join(missing)}",
+                )
+            )
+            continue
+
+        result = PRIMITIVES[rule.check](applicable, ctx, _inject(rule.params, rule), doc)
+        surviving, suppressed = _apply_suppression(result.findings, None, rule)
+
+        recon = Reconciliation(
+            page_no=first.page_no, rule_id=rule.id,
+            raw_matches=result.raw_matches,
+            surviving_findings=len(surviving),
+            suppressed_matches=len(suppressed),
+        )
+        recon.require()
+        first.reconciliations.append(recon)
+
+        for f in surviving:
+            f.suppressed = False
+            target = by_page.get(f.page_no, first)
+            target.outcomes.append(
+                CheckOutcome(rule_id=rule.id, page_no=f.page_no, status=f.status, finding=f)
+            )
+
+        if not surviving:
+            # A document-scoped rule reads the SET, so it is not gated by any one
+            # sheet's readability — but a rule that examined nothing still must
+            # not be counted as coverage.
+            first.outcomes.append(
+                CheckOutcome(rule_id=rule.id, page_no=first.page_no,
+                             status=Status.PASS, examined=result.examined)
+            )

@@ -32,13 +32,50 @@ class RuleDef(BaseModel):
     regions: list[str] = Field(default_factory=list)   # informational
     requires_bom: bool = False
 
+    # "page" (default) evaluates the rule once per sheet. "document" evaluates
+    # it ONCE over the whole document.
+    #
+    # Some fields are printed once per SET, not once per sheet: the FAB form
+    # carries "Customer:" only on its second-to-last page (measured across all
+    # 14 fab documents in job 8601). A per-page rule for such a field fires on
+    # every page that legitimately does not carry it — about 70 false notes
+    # across one job — which is the false-accusation failure this tool must not
+    # have. Document scope lets the rule ask "does this SET carry it, once,
+    # correctly?" instead.
+    scope: str = "page"                     # page | document
+
     check: str                              # primitive name in conditions.PRIMITIVES
     params: dict = Field(default_factory=dict)
     message: str = ""
     suppression: list[dict] = Field(default_factory=list)  # v1.0: always empty
 
+    @property
+    def is_document_scoped(self) -> bool:
+        return self.scope == "document"
+
+    def applies_to_document_sheet(self, sheet) -> bool:
+        """Would this document-scoped rule look at this sheet?
+
+        The engine uses this to decide whether the rule applies to the document
+        at ALL. A rule that matches no sheet records nothing — a fab rule must
+        not report an affirmative PASS on a main-template drawing it never
+        examined.
+        """
+        if not (self.enabled and self.is_document_scoped):
+            return False
+        if getattr(sheet, "is_report_page", False):
+            return False
+        if "*" not in self.sheet_types and sheet.sheet_type not in self.sheet_types:
+            return False
+        if "*" not in self.templates and sheet.template.value not in self.templates:
+            return False
+        return True
+
     def applies_to(self, sheet) -> bool:
         if not self.enabled:
+            return False
+        if self.is_document_scoped:
+            # Evaluated once over the whole document, never per sheet.
             return False
         if "*" not in self.sheet_types and sheet.sheet_type not in self.sheet_types:
             return False
@@ -53,6 +90,11 @@ class RuleDef(BaseModel):
             raise ValueError(
                 f"Rule {self.id!r} references unknown check {self.check!r}. "
                 f"Known checks: {sorted(PRIMITIVES)}"
+            )
+        if self.scope not in ("page", "document"):
+            raise ValueError(
+                f"Rule {self.id!r} has scope {self.scope!r}; expected "
+                f"'page' or 'document'."
             )
 
 

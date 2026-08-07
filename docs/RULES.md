@@ -117,6 +117,22 @@ Item numbers on the fabrication BOM (`A.0100`, `CF.12`, `AA.01`) must not repeat
 - Bare assembly headings (`A`, `JB2`) repeat legitimately as group titles and are
   not treated as item numbers.
 
+### ✅ FAB-CUSTOMER-MATCHES — Customer matches the job
+The `Customer:` printed on the bill of material must be the customer entered in
+AutoCheck for this job.
+- **FAIL** when it names a different customer. This is the fabrication-BOM
+  equivalent of a wrong job number: a bill of material carrying someone else's
+  name is going to the wrong place.
+- **NEEDS REVIEW** when no `Customer:` can be found anywhere in the set, and
+  when no customer has been entered in the window (it cannot be compared, so it
+  is never reported as a pass).
+- **This rule is checked ONCE PER DOCUMENT, not once per page**, and that is
+  deliberate. The form prints `Customer:` only on the second-to-last page —
+  measured across all fourteen fabrication documents of job 8601, six-page sets
+  carry it on page 5 and seven-page sets on page 6, with no other page holding
+  the field at all. A per-page rule would raise a false review note on every
+  other page: roughly seventy across one job.
+
 ---
 
 ## Extrinsic — interface only in v1.0 (🔒)

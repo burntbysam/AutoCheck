@@ -141,8 +141,23 @@ _DWGNO_RE = re.compile(r"(\d{3,})-(\d{3})-?([A-Za-z][A-Za-z0-9]{0,2})\b")
 # sheet whose suffix is not listed here classifies as UNKNOWN, which is safe - it
 # is NEEDS_REVIEW either way - but it also skips the main-template title-block
 # rules, so a genuinely new suffix should be added here as it appears.
-_MAIN_SUFFIXES = {"A", "A1", "A5", "CF", "CG", "I", "JB3"}
+# Suffixes seen and understood so far. This is NO LONGER what decides the
+# template — an F is a BOM and everything else is a drawing (see
+# classify_sheet). It is kept so an unfamiliar sheet type can be SURFACED in the
+# run summary: Sam's drawings vary by internal-vs-customer print, sheet size and
+# content, so a type nobody has looked at before is worth a mention even though
+# it is now classified and checked like every other drawing.
+_KNOWN_SUFFIXES = {
+    "A", "A1", "A5", "AA", "CF", "CG", "EA", "EA1", "EA2", "EF", "GA",
+    "I", "JB1", "JB2", "JB3", "JB4", "JO1", "JO2", "JO3", "JO4",
+    "NA1", "NA2", "NC",
+}
 _FAB_SUFFIXES = {"F"}
+
+
+def is_familiar_sheet_type(sheet_type: str) -> bool:
+    """Has this sheet-type suffix been seen before? Reporting only."""
+    return sheet_type in _KNOWN_SUFFIXES or sheet_type in _FAB_SUFFIXES
 
 
 def parse_sheet_type(text: str) -> str:
@@ -202,13 +217,29 @@ def classify_sheet(page, filename: str) -> tuple[TemplateFamily, str, bool]:
         # Both matched — extremely unlikely; prefer the stronger MAIN marker.
         family = TemplateFamily.MAIN
     else:
-        # No text signals (e.g. vector-only page): fall back to the suffix code.
-        if sheet_type in _MAIN_SUFFIXES:
-            family = TemplateFamily.MAIN
-        elif sheet_type in _FAB_SUFFIXES:
+        # No text signals (e.g. a vector-only page): fall back to the suffix.
+        #
+        # **An F suffix is a BOM; everything else is a drawing** (Sam, confirmed
+        # 2026-08-07). The drawings vary — internal manufacturing prints vs
+        # customer prints, different sheet sizes, different content — but they
+        # are all the same title-block family. So the split is F / not-F, not a
+        # membership test against a list we have to keep chasing.
+        #
+        # The list used to be seven suffixes. ONE job produced twenty-four, and
+        # seventeen of them were unlisted. Nothing broke, because a page with
+        # readable text never reaches this branch — but a sheet that is BOTH an
+        # unlisted suffix AND vector-only would have classified UNKNOWN and
+        # skipped the main title-block rules. Every vector-only sheet in job
+        # 8601 happened to be an I or A1, so we were covered by luck rather
+        # than by design.
+        if sheet_type in _FAB_SUFFIXES:
             family = TemplateFamily.FAB
-        else:
+        elif sheet_type == "UNKNOWN":
+            # No drawing number could be parsed at all — that is genuinely
+            # unknown, and must not be silently promoted to a template.
             family = TemplateFamily.UNKNOWN
+        else:
+            family = TemplateFamily.MAIN
 
     # --- BOM sheet? ---
     bom_header = (

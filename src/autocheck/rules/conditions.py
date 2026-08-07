@@ -607,6 +607,97 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
     return PrimitiveResult(findings, raw_matches=len(findings))
 
 
+
+# --------------------------------------------------------------------------- #
+# Primitive: document_field_matches  (DOCUMENT-SCOPED)
+# --------------------------------------------------------------------------- #
+def document_field_matches(sheets, ctx, params, doc) -> PrimitiveResult:
+    """A field printed ONCE PER SET must appear exactly once and match the job.
+
+    Sam, asked directly (2026-08-07): *"The customer field should match the
+    customer given to AutoCheck."*
+
+    Why this is document-scoped rather than a normal per-page rule: the FAB form
+    carries ``Customer:`` only on its second-to-last page. Measured across all
+    fourteen fab documents in job 8601 — six-page sets print it on page 5,
+    seven-page sets on page 6, and no other page of any set contains the string
+    at all. A per-page rule would therefore raise a NEEDS_REVIEW on the five or
+    six pages that legitimately do not carry the field: about seventy false
+    notes across one job. Accusing a correct drawing is the worst failure this
+    tool has, so the question has to be asked of the SET.
+
+    Three outcomes, and none of them is silence:
+      * field found and matches      -> PASS
+      * field found and disagrees    -> FAIL, boxed on the page that carries it
+      * field on NO page of the set  -> NEEDS_REVIEW (we did not verify it)
+
+    params: field, context_field, message, message_missing, templates.
+    Reconciliation: raw_matches == emitted.
+    """
+    field_name = params["field"]
+    expected = (getattr(ctx, params.get("context_field", "customer"), None) or "").strip()
+
+    # ``sheets`` has ALREADY been filtered to the sheets this rule applies to
+    # (engine._evaluate_document_rules). A rule that matched nothing never
+    # reaches a primitive, so there is no "applies to nothing" case to invent a
+    # verdict for here.
+    applicable = list(sheets)
+    carriers = [(s, c) for s in applicable
+                if (c := s.title_block.get(field_name)) and (c.value or "").strip()]
+
+    if not carriers:
+        # The set does not carry the field anywhere we could read. That is a
+        # check we did NOT perform, not a pass.
+        anchor = applicable[0]
+        return PrimitiveResult(
+            [_mk(params["_rule_id"], params, status=Status.NEEDS_REVIEW,
+                 page_no=anchor.page_no, sheet_type=anchor.sheet_type,
+                 region=Region.TITLE_BLOCK,
+                 message=_fmt(params.get("message_missing", params["message"]),
+                              found="(not found)", expected=expected or "(unknown)"),
+                 expected=expected or None, confidence=0.4)],
+            raw_matches=1, examined=len(applicable))
+
+    if not expected:
+        # Nothing to compare against. Extrinsic data absent -> never PASS.
+        sheet, cell = carriers[0]
+        return PrimitiveResult(
+            [_mk(params["_rule_id"], params, status=Status.NEEDS_REVIEW,
+                 page_no=sheet.page_no, sheet_type=sheet.sheet_type,
+                 region=Region.TITLE_BLOCK, bbox=cell.bbox,
+                 message=_fmt(params.get("message_missing", params["message"]),
+                              found=cell.value, expected="(unknown)"),
+                 found=cell.value, confidence=0.4)],
+            raw_matches=1, examined=len(applicable))
+
+    findings: list[Finding] = []
+    for sheet, cell in carriers:
+        got = (cell.value or "").strip()
+        if _same_text(got, expected):
+            continue
+        findings.append(_mk(
+            params["_rule_id"], params, status=Status.FAIL, page_no=sheet.page_no,
+            sheet_type=sheet.sheet_type, region=Region.TITLE_BLOCK, bbox=cell.bbox,
+            message=_fmt(params["message"], found=got, expected=expected),
+            found=got, expected=expected, confidence=cell.confidence))
+
+    return PrimitiveResult(findings, raw_matches=len(findings),
+                           examined=len(carriers))
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Compare two printed field values forgivingly.
+
+    Case and runs of whitespace are not errors; punctuation the drawing office
+    varies (a trailing period, a comma) is not either. Anything more than that
+    IS a difference and must be reported.
+    """
+    def norm(s: str) -> str:
+        s = re.sub(r"[\s]+", " ", s or "").strip().upper()
+        return s.rstrip(".,;:")
+    return norm(a) == norm(b)
+
+
 # --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
@@ -617,4 +708,5 @@ PRIMITIVES = {
     "sheet_count_consistency": sheet_count_consistency,
     "contamination_scan": contamination_scan,
     "fab_item_numbers_unique": fab_item_numbers_unique,
+    "document_field_matches": document_field_matches,
 }

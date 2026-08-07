@@ -1168,3 +1168,69 @@ still carry 6 notes each, which is honest and must stay.
 reported: 151-A1 could only report 1 note on a build carrying the hybrid fix, so
 Sam is no longer on 14. The `%TEMP%` exhaustion diagnosis is therefore the
 likely one, and `_check_room_for()` should stop it recurring.
+
+## Two business rules ANSWERED by Sam (2026-08-07) — both had been open for weeks
+
+Both had been raised, deliberately left unbuilt, and recorded here as "ask
+before building". Asking took one message and both answers changed the design.
+
+### "The F suffixes denote a BOM. The rest of the documents should be drawings."
+
+Sam's exact framing, and it is a better rule than the list being maintained.
+`_MAIN_SUFFIXES` was a membership test of SEVEN suffixes. **Job 8601 alone
+contains TWENTY-FOUR distinct suffixes and seventeen were unlisted**, covering
+22 of the 61 documents:
+
+```
+listed:    A  A1  A5  CF  CG  I  JB3
+unlisted:  AA EA EA1 EA2 EF GA JB1 JB2 JB4 JO1 JO2 JO3 JO4 NA1 NA2 NC
+```
+
+**Nothing had broken, and the reason matters:** a page with readable text never
+reaches the suffix fallback — the template is read from the page's own content,
+and all 22 classified `main` correctly that way. The list is consulted ONLY for
+a page with no text at all. Every vector-only sheet in the job happened to be an
+`I` or an `A1`, both listed. **We were covered by luck, not by design**; one `EA`
+exported as geometry would have classified UNKNOWN and skipped the main
+title-block rules (still NEEDS_REVIEW, so safe — but checked less).
+
+Now: `F` -> FAB, anything else with a parseable drawing number -> MAIN. A file
+whose drawing number cannot be parsed at all STAYS UNKNOWN — "not F means
+drawing" must not promote a file we could not read, or the vector-text trap
+loses a gate. `_KNOWN_SUFFIXES` survives purely for REPORTING
+(`is_familiar_sheet_type`), because Sam noted the drawings vary by internal vs
+customer print, sheet size and content: an unfamiliar type is worth surfacing
+even though it is now checked like every other drawing.
+
+### "The customer field should match the customer given to AutoCheck."
+
+Built as **FAB-CUSTOMER-MATCHES**, and it required the engine's first
+**document-scoped rule**. That was the whole reason for asking rather than
+building: the FAB form prints `Customer:` ONCE PER SET, on the second-to-last
+page. Measured across all fourteen fab documents of job 8601 — six-page sets
+carry it on page 5, seven-page sets on page 6, and **no other page of any set
+contains the string at all**. A per-page rule would have raised a false
+NEEDS_REVIEW on every other page: ~70 across one job, which is precisely the
+false-accusation failure recorded further up this file.
+
+- `RuleDef.scope: page | document`. Document rules are evaluated once by
+  `engine._evaluate_document_rules`, and the finding is attached to the page
+  that actually carries it so the markup lands on the right sheet.
+- Verified on the real fab documents: correct customer -> PASS; `ACME POWER` ->
+  FAIL naming both values; no customer entered -> NEEDS_REVIEW, never PASS; the
+  field missing from the whole set -> NEEDS_REVIEW ("a field we never found is a
+  check we never performed"). Case and whitespace differences are not errors.
+
+**THE HOLLOW PASS CAME BACK, THROUGH A NEW DOOR, AND MY OWN TEST CAUGHT IT.**
+The first version let the PRIMITIVE decide "no applicable sheets" and return an
+empty result — so on a MAIN-template drawing the fab rule recorded an
+affirmative **PASS having examined zero sheets**. That is the third distinct
+appearance of this failure (sheet level, then rule level via `examined`, now
+scope level). Fixed structurally: applicability is decided in the ENGINE via
+`RuleDef.applies_to_document_sheet`, exactly as it is for page-scoped rules, and
+a rule that matches nothing records nothing. **A primitive must never be asked
+whether it applies.**
+
+`docs/RULES.md` updated (the drift test would have failed otherwise).
+Full suite **182 passed / 4 skipped**; corpus **8/8, recall 5/5, 0 false
+positives**.

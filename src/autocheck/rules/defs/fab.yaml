@@ -56,3 +56,31 @@ rules:
       cell: item_no
       message: 'BILL OF MATERIAL — Item number problem.'
       message_dup: 'BILL OF MATERIAL — Item number {found} is used more than once. Each item number must appear once.'
+
+  # DOCUMENT-SCOPED, and deliberately so. Sam, asked directly (2026-08-07):
+  # "The customer field should match the customer given to AutoCheck."
+  #
+  # The FAB form prints "Customer:" ONCE PER SET, on the second-to-last page.
+  # Measured across all fourteen fab documents in job 8601: six-page sets carry
+  # it on page 5, seven-page sets on page 6, and no other page of any set
+  # contains the string at all. A per-page rule would therefore fire on the five
+  # or six pages that legitimately do not carry it - about seventy false notes
+  # across one job. Accusing a correct drawing is the worst failure this tool
+  # has, so the question is asked of the whole document instead.
+  #
+  # rule_class is extrinsic: it compares the drawing against the job details
+  # entered in the window, not against the sheet's own internal consistency.
+  # With no customer given, it reports NEEDS_REVIEW - never PASS.
+  - id: FAB-CUSTOMER-MATCHES
+    title: Bill of material customer matches the job
+    rule_class: extrinsic
+    scope: document
+    templates: ["fab"]
+    regions: ["title_block"]
+    required_context: ["customer"]
+    check: document_field_matches
+    params:
+      field: customer
+      context_field: customer
+      message: 'BILL OF MATERIAL — The Customer reads "{found}" but this job is for "{expected}". Correct it to "{expected}".'
+      message_missing: 'BILL OF MATERIAL — Could not find the Customer field anywhere in this bill of material. Verify it by hand.'
