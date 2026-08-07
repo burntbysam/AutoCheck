@@ -1,0 +1,16 @@
+{
+  "source": "8601-206-I REV 1 SHT 1 OF 1.pdf",
+  "job": "8601",
+  "drawing_is_actually_clean": false,
+  "document_status": "FAIL",
+  "is_clean": false,
+  "b_count": 3,
+  "text_layer": "vector_only",
+  "ocr_required": true,
+  "notes": "THE THIRD PRODUCTION FAIL, confirmed by reading the drawing rather than trusting the tool. Flagged in three successive whole-job runs and unverified for all of them; the title block was finally rendered and inspected on 2026-08-07. It plainly reads drawing number 8600-206-I, PROJECT NUMBER 8600, and DISCRETE JOB NUMBERS CAL8600N011CG,021CG,031CG,041CG,051CG,061CG - while CUSTOMER P.O. No. reads S203726167, which is job 8601's own P.O. So the sheet belongs to job 8601 and carries job 8600's number three times. Same error shape as 205-I, in the same three title-block positions. Vector-only, so all three are reachable only through OCR.",
+  "expected_findings": [
+    {"rule_id": "CONTAM-JOB", "status": "FAIL", "found": "8600", "expected": "8601", "where": "drawing number (bottom right)"},
+    {"rule_id": "CONTAM-JOB", "status": "FAIL", "found": "8600", "expected": "8601", "where": "DISCRETE JOB NUMBERS / CAL tag"},
+    {"rule_id": "CONTAM-JOB", "status": "FAIL", "found": "8600", "expected": "8601", "where": "PROJECT NUMBER"}
+  ]
+}

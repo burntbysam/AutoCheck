@@ -1115,3 +1115,56 @@ under a failure nobody had anticipated.
 `size` field, so the new check would have been tested against a manifest shape
 that never ships. The fixture now mirrors what CI actually publishes. A fixture
 that drifts from the real artifact tests nothing.
+
+## FIFTH PRODUCTION RUN — 8601-206-I CONFIRMED, recall 3/3 (Sam, 2026-08-07)
+
+Sam sent the ENTIRE results folder (61 drawings, 122 files) rather than a
+handful of PDFs. That is what finally closed the last open question, and it is
+worth noting as process: **the findings JSON for every document, together,
+answers questions no sample of four PDFs could.**
+
+| | run 3 | run 4 | run 5 |
+|---|---|---|---|
+| clean (PASS) | 51 | 51 | **51** |
+| FAIL | 3 | 3 | **3 (ALL THREE NOW CONFIRMED)** |
+| NEEDS_REVIEW | 7 | 7 | **7** |
+
+**`8601-206-I` is a TRUE POSITIVE — verified by reading the drawing, not by
+trusting the tool.** It had been flagged in three successive whole-job runs and
+never once checked. The title block was rendered at 6x and inspected:
+
+```
+CUSTOMER P.O. No.  S203726167        SCALE NTS   DWG SIZE A      8600-206-I
+PROJECT NUMBER:                      DISCRETE JOB NUMBERS:
+8600                                 CAL8600N011CG,021CG,031CG,041CG,051CG,061CG
+```
+
+The P.O. is job 8601's own, so the sheet unambiguously belongs to this job while
+carrying job **8600** in three places: the drawing number, the PROJECT NUMBER
+field, and the nVent CAL tag. Same error shape as 205-I, same three positions.
+Vector-only, so all three are reachable ONLY through OCR — a text-layer search
+returns nothing and the sheet would read clean.
+
+**Recall on the production job is 3/3 drawings for the first time.** Added to
+the corpus as the third known_bad: **8 drawings, recall 5/5, 0 false
+positives.** (5/5, not 3/3: `verify` counts KNOWN ERRORS, and 206-I carries
+three of them. That is the headline this file already insists on — recall over
+known errors, never a pass-rate over drawings.)
+
+**Zero false positives across 61 drawings.** 51 documents produced NO findings
+at all. Every sheet carrying anything is either one of the 3 real FAILs or one
+of the 7 vector-only sheets that cannot be affirmatively verified. That is the
+correct floor, not a shortfall.
+
+**The hybrid fix is confirmed IN THE FIELD, the same day it shipped.**
+`8601-151-A1` reports **1 note in this run instead of 6**. The run summary shows
+the other half of it: the `TB-*` rules now run on 46 sheets and appear under
+"checks NOT PERFORMED" for 1 sheet, where before they ran on 47 and emitted five
+false "Could not locate the CUST field" findings on a legible title block. The
+tool got quieter AND more accurate at once. The six genuinely unreadable I-sheets
+still carry 6 notes each, which is honest and must stay.
+
+**The update issue appears RESOLVED**, inferred from the evidence rather than
+reported: 151-A1 could only report 1 note on a build carrying the hybrid fix, so
+Sam is no longer on 14. The `%TEMP%` exhaustion diagnosis is therefore the
+likely one, and `_check_room_for()` should stop it recurring.
