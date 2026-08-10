@@ -157,3 +157,55 @@ class TestTheFabCustomerMustMatchTheJob:
             extract_document("corpus/known_good/8601-131-A5 REV 2 SHT 1 OF 1.pdf"),
             JobContext(job_number="8601", customer="CAPE ELECTRIC"), load_rules())
         assert self._outcomes(report) == []
+
+
+# --------------------------------------------------------------------------- #
+# Surfacing an unfamiliar sheet type must actually REACH the user
+# --------------------------------------------------------------------------- #
+class TestUnfamiliarSheetTypesAreSurfaced:
+    """`is_familiar_sheet_type` shipped as DEAD CODE: it existed, it was
+    tested, and nothing in the product ever called it. The claim made to Sam
+    was that an unfamiliar type would be surfaced rather than pass silently —
+    and it would not have been.
+
+    Same shape as `on_close` being written without `root.protocol` wiring it
+    up. A helper nobody calls is a promise nobody keeps.
+    """
+
+    def _report(self, sheet_type):
+        from autocheck.models import (DocumentReport, PageReport,
+                                      TemplateFamily, TextLayer)
+        r = DocumentReport(source_path=f"8601-131-{sheet_type}.pdf")
+        r.page_reports.append(PageReport(
+            page_no=0, sheet_type=sheet_type, template=TemplateFamily.MAIN,
+            text_layer=TextLayer.NATIVE_TEXT))
+        return r
+
+    def _summary(self, sheet_type):
+        from autocheck.report.run_summary import build_run_summary
+        return build_run_summary([self._report(sheet_type)], ["SOME-RULE"], [])
+
+    def test_a_new_sheet_type_is_named_in_the_run_summary(self):
+        out = self._summary("ZZ9")
+        assert "Sheet types not seen before" in out, out
+        assert "ZZ9" in out
+
+    def test_a_known_sheet_type_produces_no_such_section(self):
+        """A section that always prints is one nobody reads — the lesson the
+        PARTIAL banner already taught."""
+        out = self._summary("CG")
+        assert "Sheet types not seen before" not in out
+
+    def test_every_sheet_type_in_job_8601_is_already_familiar(self):
+        """The list was seeded from a real job; if this fails, the seed is
+        wrong and every run would carry a spurious section."""
+        for st in ["A", "A1", "A5", "AA", "CF", "CG", "EA", "EA1", "EA2", "EF",
+                   "F", "GA", "I", "JB1", "JB2", "JB3", "JB4", "JO1", "JO2",
+                   "JO3", "JO4", "NA1", "NA2", "NC"]:
+            assert is_familiar_sheet_type(st), st
+
+    def test_an_unparseable_sheet_type_is_not_reported_as_a_new_type(self):
+        """UNKNOWN means we could not read a drawing number at all. That is
+        already reported as an unreadable sheet; calling it a new sheet TYPE
+        would be a second, misleading alarm for the same thing."""
+        assert "Sheet types not seen before" not in self._summary("UNKNOWN")

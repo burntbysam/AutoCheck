@@ -69,6 +69,13 @@ class RunResult:
         return sum(1 for f in self.files if f.error)
 
 
+
+def _unit(rule_id: str, rules, n: int) -> str:
+    """"sheets" or "documents", whichever the rule actually counted."""
+    doc_scoped = any(r.id == rule_id and r.is_document_scoped for r in rules)
+    word = "document" if doc_scoped else "sheet"
+    return word if n == 1 else word + "s"
+
 def run_check(
     path: str | Path,
     initials: str,
@@ -186,7 +193,11 @@ def run_check(
     ran -= set(vacuous_only)
     summary = build_run_summary(
         reports,
-        [f"{rid} (on {ran_sheets[rid]} sheet{'s' if ran_sheets[rid] != 1 else ''})"
+        # A document-scoped rule records ONE outcome per document, so calling
+        # its count "sheets" overstates what it looked at — FAB-CUSTOMER-MATCHES
+        # reads 14 documents, not 14 of the 77 fab sheets. This summary exists
+        # to make coverage honest; the unit has to be honest too.
+        [f"{rid} (on {ran_sheets[rid]} {_unit(rid, rules, ran_sheets[rid])})"
          for rid in sorted(ran)],
         [f"{rid} on {skipped_sheets[rid]} sheet"
          f"{'s' if skipped_sheets[rid] != 1 else ''} ({why})"

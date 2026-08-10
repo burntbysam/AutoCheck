@@ -1234,3 +1234,45 @@ whether it applies.**
 `docs/RULES.md` updated (the drift test would have failed otherwise).
 Full suite **182 passed / 4 skipped**; corpus **8/8, recall 5/5, 0 false
 positives**.
+
+## Build 24 on the real job — both new rules confirmed, and a DEAD-CODE promise
+
+Sam ran the whole 61-drawing job on build 24, the first build carrying the two
+rules he decided on.
+
+**`FAB-CUSTOMER-MATCHES` returned 14 PASS — one per fab DOCUMENT, zero false
+positives.** That is the number the document scope was built for: the per-page
+version this file argued against would have produced ~70 amber notes on correct
+drawings. Verdicts were otherwise unchanged (51 clean / 3 FAIL / 7
+NEEDS_REVIEW, 51 documents with no findings at all), so two new rules cost no
+new noise.
+
+The suffix change had no visible effect, which is correct — every vector-only
+sheet in job 8601 is still an `I` or `A1`. It is insurance against the sheet
+that has not turned up yet, not a fix for a live symptom.
+
+**`is_familiar_sheet_type()` shipped as DEAD CODE.** The entry above says an
+unfamiliar type "is worth surfacing" and Sam was told it would be. Nothing in
+the product ever called it — only its own test did. That is the SECOND time in
+two days the same mistake shipped: `AutoCheckApp.on_close()` was written
+without `root.protocol("WM_DELETE_WINDOW", ...)` wiring it to anything, and the
+verifier caught that one. **A helper nobody calls is a promise nobody keeps**,
+and a test that exercises the helper directly proves nothing about whether the
+product reaches it. Now wired into the run summary, silent when every type is
+known, and pinned by a test that fails against the dead-code version.
+
+**Reporting-unit fix in the same pass:** the summary said
+`FAB-CUSTOMER-MATCHES (on 14 sheets)`. It read 14 DOCUMENTS, not 14 of the 77
+fab sheets. That section exists to make coverage honest, so `_unit()` now labels
+a document-scoped rule in documents.
+
+**Process note, recorded because it wasted real time twice today:** two heavy
+pytest runs left competing for CPU produced a FAILURE that was pure contention —
+a launcher self-test subprocess starved past its 300s timeout, reported as
+`.....F`, and relayed to Sam as a confirmed failure before it was reproduced
+alone. Run alone: 8 passed. **A red result is evidence about the code only once
+the measurement is known to be sound.** Kill background runs before starting
+another.
+
+Full suite **186 passed / 4 skipped**; corpus **8/8, recall 5/5, 0 false
+positives**.

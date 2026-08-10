@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
+from ..ingest.classify import is_familiar_sheet_type
 from ..models import DocumentReport, Status
 
 
@@ -85,6 +86,27 @@ def build_run_summary(reports: list[DocumentReport],
     if not any_flagged:
         lines.append("  (none - every sheet affirmatively passed every check)")
     lines.append("")
+
+    # Sheet types nobody has looked at before. These ARE checked like any other
+    # drawing (an F is a bill of material, everything else is a drawing), so
+    # this is not a warning — it is a heads-up that the job contains a kind of
+    # sheet the tool has not been shown before. Sam's drawings vary by internal
+    # vs customer print, sheet size and content, so a new type is worth a look
+    # even when it came back clean. Silent when there are none, because a
+    # section that always prints is one nobody reads.
+    unfamiliar: dict[str, int] = {}
+    for r in reports:
+        for p in r.page_reports:
+            if p.sheet_type and p.sheet_type != "UNKNOWN" \
+                    and not is_familiar_sheet_type(p.sheet_type):
+                unfamiliar[p.sheet_type] = unfamiliar.get(p.sheet_type, 0) + 1
+    if unfamiliar:
+        lines.append(f"Sheet types not seen before ({len(unfamiliar)}):")
+        for st, n in sorted(unfamiliar.items()):
+            lines.append(f"  ? {st} (on {n} sheet{'s' if n != 1 else ''})")
+        lines.append("  (these were checked as drawings - worth confirming that "
+                     "is right for this type)")
+        lines.append("")
 
     # The loud banner fires only for a genuinely partial check — an unverified
     # sheet or a check that could not run — NOT for the standing absence of
