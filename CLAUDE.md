@@ -1276,3 +1276,15 @@ another.
 
 Full suite **186 passed / 4 skipped**; corpus **8/8, recall 5/5, 0 false
 positives**.
+
+### Build 25 is LIVE — confirmed against the shipping manifest (2026-08-17)
+
+CI run **#25 green**, and the published `latest.json` at the fixed
+`windows-latest-build` tag returns `build_id 25.c602389`, sha256 `50360e1b…`,
+136.0 MB. That is the commit carrying the dead-code fix (unfamiliar sheet types
+now reach the run summary) and the document/sheet reporting-unit correction, so
+the next update Sam installs contains both.
+
+Checked rather than assumed, per the entry above that had to correct a
+"published" claim once already: runs #22-#25 are all green; the only recent
+failure was #20, the hybrid fix pushed before the suite finished, fixed by #21.
