@@ -1288,3 +1288,84 @@ the next update Sam installs contains both.
 Checked rather than assumed, per the entry above that had to correct a
 "published" claim once already: runs #22-#25 are all green; the only recent
 failure was #20, the hybrid fix pushed before the suite finished, fixed by #21.
+
+## THE CANARY RUN — Sam audits the tool's coverage with deliberate nonsense (2026-08-19)
+
+Sam ran the whole 61-drawing job on build 25 against a job context of **knowingly
+wrong filler values** — job number `1337`, customer `TEST CUST` — so that every
+field AutoCheck actually compares would light up and every field it ignores
+would stay dark. All 61 documents came back FAIL, which is the canary working.
+**Record the method: silence under a canary is proof a field is unchecked.** No
+amount of green runs on correct drawings could have shown this; run 5's "zero
+false positives across 61 drawings" and this run's finding are the same coverage
+map read from opposite sides.
+
+What fired: CONTAM-JOB (272 sheets — but only `job_number` and `drawing_number`
+on readable sheets), TB-DWGNO-FORMAT (pattern derived from 1337), and
+FAB-CUSTOMER-MATCHES (`CAPE ELECTRIC` vs `TEST CUST`, 14 documents). What stayed
+dark while carrying values that contradicted the canaries:
+
+1. **DISCRETE JOB NUMBERS** — Sam's headline ("Discrete job numbers were not
+   checked"). Never extracted, never scanned. The `CAL8601N...` tags were only
+   ever caught by the OCR fallback on vector-only sheets — the 9 "This tag
+   reads" findings in the run are all on I/A1 sheets. On every readable sheet
+   the field sat unexamined next to two fields being checked.
+2. **CUST on drawing sheets** — POPULATED was checked; that it *matches* the
+   customer was checked only on the FAB form.
+3. **CUSTOMER P.O. No.** and **FOR** — compared against nothing, ever, and
+   neither even had a POPULATED rule.
+
+Asked directly, Sam decided all three: **the sheet's field must match the value
+given to AutoCheck.** Measured before building: all 38 readable REV 2 sheets
+extract all four values cleanly and every one matches the job values
+character-for-character — so the match rules cost zero noise on a correct job
+while catching every canary.
+
+Built:
+- `discrete_jobs` extracted on MAIN (label `DISCRETE JOB NUMBERS:`, value on the
+  line below, like PROJECT NUMBER). **`value_below` clips to the label's
+  x-column and the list is wider than its label**: measured on 8601-011-CG it
+  kept 3 of 6 comma tokens. `_extend_row_right` continues the row while gaps
+  stay under 12 pt (list tokens sit ~2 pt apart; the nearest unrelated cell is a
+  30-60 pt gutter away). The truncation is pinned by a test.
+- CONTAM-JOB scans the list token-by-token via `identity_tokens` — every CAL tag
+  carries its own job code and each wrong one is its own error. A populated
+  list no token can be read out of is NEEDS_REVIEW ("a check we did not
+  perform"), same contract as the other identity fields. Overlap with the
+  fallback scan on hybrid sheets is handled by `_emit`'s existing de-dup.
+- `field_matches_context` primitive + TB-CUSTOMER-MATCHES / TB-PO-MATCHES /
+  TB-PROJECT-MATCHES (extrinsic, main template, `_same_text` forgiving match).
+  **The missing-field design had to dodge the hollow pass AND the noise trap at
+  once**: FOR and CUSTOMER P.O. have no POPULATED rule, so a match rule silent
+  on an absent field would let a readable sheet with the field missing pass
+  clean (fourth appearance of the hollow pass, pre-empted this time). But a
+  vector-only sheet already carries "verify by hand" notes, and three more
+  per-field repeats is the 151-A1 noise lesson. The split: field absent while
+  OTHER title-block fields were read off the page (bbox is the proof — sheet_of
+  is filename-derived and does not count) → NEEDS_REVIEW naming the field;
+  nothing read at all → return nothing and the engine's readability gate
+  records the NEEDS_REVIEW skip. Both directions pinned by tests.
+
+One canary artifact worth understanding, not fixing: job 1337 puts the
+bare-token family scan into the 1xxx range, so a vector sheet's stray `1000`
+was reported as a wrong job number. With a real 8xxx job the family scan has
+measured clean (catalog/unit context words); a canary in a dimension-heavy
+numeric family will always be noisier than a real job there.
+
+Corpus: **8/8, recall 5/5, 0 false positives** — unchanged, now with three more
+rules running on every readable MAIN sheet and one more field under CONTAM-JOB.
+**Verification:** 12 of the 15 new tests fail against the parent source; the
+three that pass either way are deliberate negative guards (correct values stay
+silent, an unreadable sheet gains no extra notes, FAB documents untouched) —
+vacuously green before the rules exist, which is their job. One existing test
+adjusted: `test_contamination_flags_foreign_identity_fields` used a synthetic
+sheet whose customer read "X" against ctx CAPE ELECTRIC — under the new rule
+that is a genuine FOURTH error, so the fixture's customer now matches and the
+test keeps measuring only what it names. Full suite **201 passed / 4 skipped**.
+
+**A red-check that cannot go red, again in a new costume:** the first attempt
+verified the new tests against the parent source in a `git worktree` — and got
+15 GREEN, because `pip install -e .` resolves `import autocheck` through the
+editable finder to the LIVE source no matter which directory pytest runs in.
+The worktree was testing the fix against itself. Stashing the src changes in
+place is the reliable way; the worktree method silently measures nothing.

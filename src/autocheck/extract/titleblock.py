@@ -30,6 +30,32 @@ _SHT_OF_RE = re.compile(r"SHT\s+(\d+)\s+OF\s+(\d+)", re.I)
 _PAGE_OF_RE = re.compile(r"Page\s+(\d+)\s+of\s+(\d+)", re.I)
 
 
+def _extend_row_right(words: list[Word], row: list[Word],
+                      max_gap: float = 12.0, row_tol: float = 3.0) -> list[Word]:
+    """Continue a value row past its label's x-column while gaps stay small.
+
+    ``value_below`` clips candidates to the label column, which truncates a
+    value WIDER than its label: on 8601-011-CG the DISCRETE JOB NUMBERS list is
+    six comma tokens and only the first three sit under the label. Measured on
+    that sheet, list tokens are ~2 pt apart while the nearest unrelated
+    title-block cell sits a 30-60 pt gutter away — a 12 pt cap extends the list
+    without ever swallowing a neighbour.
+    """
+    if not row:
+        return row
+    out = list(row)
+    rest = sorted(
+        (w for w in words
+         if abs(w.y0 - out[-1].y0) <= row_tol and w.x0 >= out[-1].x1),
+        key=lambda w: w.x0,
+    )
+    for w in rest:
+        if w.x0 - out[-1].x1 > max_gap:
+            break
+        out.append(w)
+    return out
+
+
 def _cell(words: list[Word], source: str = "native", confidence: float = 1.0) -> Cell | None:
     if not words:
         return None
@@ -62,10 +88,13 @@ def extract_main_titleblock(page, filename: str = "") -> dict[str, Cell]:
                 return c
         return None
 
-    def below(tokens, require_colon=False):
+    def below(tokens, require_colon=False, extend=False):
         hits = find_all_labels(lines, tokens, require_colon=require_colon)
         for line, lw in sorted(hits, key=lambda h: -h[0].y0):
-            c = _cell(value_below(words, lw))
+            row = value_below(words, lw)
+            if extend:
+                row = _extend_row_right(words, row)
+            c = _cell(row)
             if c:
                 return c
         return None
@@ -82,6 +111,13 @@ def extract_main_titleblock(page, filename: str = "") -> dict[str, Cell]:
         tb["customer_po"] = c
     if (c := below(["PROJECT", "NUMBER"], require_colon=True)):
         tb["job_number"] = c
+    # DISCRETE JOB NUMBERS: a comma list of CAL tags wider than its own label
+    # ("CAL8601N011CG, 021CG, ..."), so the row is extended past the label
+    # column. Invisible to every rule until Sam's canary run (2026-08-19)
+    # proved nothing ever read it.
+    if (c := below(["DISCRETE", "JOB", "NUMBERS"], require_colon=True,
+                   extend=True)):
+        tb["discrete_jobs"] = c
     if (c := below(["SCALE"])):
         tb["scale"] = c
     if (c := below(["DWG", "SIZE"])):

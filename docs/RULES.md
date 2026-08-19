@@ -43,6 +43,22 @@ Revision value matches the expected revision format.
 The drawing number matches `[JOB#]-XXX-Y[Y[Y]]` (numeric job prefix, 3-digit run,
 1–3-char type suffix), e.g. `8601-131-A5`.
 
+### ✅ TB-CUSTOMER-MATCHES · TB-PO-MATCHES · TB-PROJECT-MATCHES — Field matches the job
+The `CUST`, `CUSTOMER P.O. No.` and `FOR` fields on a drawing sheet must match
+the customer, P.O. and project entered in AutoCheck for this job. These exist
+because a test run against a deliberately wrong job context (2026-08-19) proved
+the three fields were never compared to anything — only `CUST`'s populated-ness
+was checked.
+- **FAIL** when the printed value differs, naming both values. Case, spacing and
+  trailing punctuation differences are not errors.
+- **NEEDS REVIEW** when the field cannot be read off an otherwise-readable title
+  block. `FOR` and `CUSTOMER P.O.` have no POPULATED rule, so silence here would
+  let a readable sheet with the field missing pass clean.
+- On a sheet whose title block could not be read at all, these are reported as
+  not-performed rather than adding three more notes to a sheet that already says
+  it must be verified by hand.
+- Skipped (never PASS) when the value has not been entered in the window.
+
 ---
 
 ## Intrinsic — Internal consistency
@@ -78,10 +94,13 @@ blacklist.
 - **FAIL** for each unique occurrence (e.g. `8600-...` on an 8601 drawing).
 - **Region:** wherever found (title_block, bom, ...), tracked per finding.
 - **Corpus proof:** `8601-205-I` — "8600" ×3 → B=3. Vector-only, OCR-only.
-- **Where it looks.** On a sheet whose title block CAN be read, only the
-  drawing's own identity fields are checked. The BOM body is deliberately NOT
-  scanned, because drawings legitimately reference other jobs' parts — `8601-141F`
-  lists `8576-14101-I` and that is correct, not contamination.
+- **Where it looks.** On a sheet whose title block CAN be read, the drawing's
+  own identity fields are checked, and the `DISCRETE JOB NUMBERS` list is
+  scanned tag by tag — every `CAL....N...` tag carries its own job code and
+  each wrong one is its own error. (The list was invisible to this rule until
+  a canary-job test run proved it, 2026-08-19.) The BOM body is deliberately
+  NOT scanned, because drawings legitimately reference other jobs' parts —
+  `8601-141F` lists `8576-14101-I` and that is correct, not contamination.
 - **On a sheet whose title block CANNOT be read** (a vector-only sheet, where the
   text is drawn as line geometry), the OCR'd page text is the only identity
   available, so it is scanned. A job code counts when it is a drawing number

@@ -45,6 +45,49 @@ rules:
       message: 'TITLE BLOCK — The SCALE field is {found}. Enter a scale (NTS is acceptable).'
       missing_message: 'TITLE BLOCK — Could not locate the SCALE field. Verify it by hand.'
 
+  # The three match rules below exist because of Sam's canary run (2026-08-19):
+  # a job context of known nonsense proved these fields were never compared to
+  # anything. Asked directly, Sam decided all three. Extrinsic: the value given
+  # to AutoCheck is the reference; absent -> self-disable to NEEDS_REVIEW.
+  - id: TB-CUSTOMER-MATCHES
+    title: Customer matches the job
+    rule_class: extrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    required_context: ["customer"]
+    check: field_matches_context
+    params:
+      field: customer
+      context_field: customer
+      message: 'TITLE BLOCK — The CUST field reads "{found}" but this job is for "{expected}". Correct it to "{expected}".'
+      message_missing: 'TITLE BLOCK — Could not read the CUST field to compare it with the job customer "{expected}". Verify it by hand.'
+
+  - id: TB-PO-MATCHES
+    title: Customer P.O. matches the job
+    rule_class: extrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    required_context: ["customer_po"]
+    check: field_matches_context
+    params:
+      field: customer_po
+      context_field: customer_po
+      message: 'TITLE BLOCK — The CUSTOMER P.O. No. reads "{found}" but this job''s P.O. is "{expected}". Correct it to "{expected}".'
+      message_missing: 'TITLE BLOCK — Could not read the CUSTOMER P.O. No. field to compare it with the job P.O. "{expected}". Verify it by hand.'
+
+  - id: TB-PROJECT-MATCHES
+    title: Project matches the job
+    rule_class: extrinsic
+    templates: ["main"]
+    regions: ["title_block"]
+    required_context: ["project_name"]
+    check: field_matches_context
+    params:
+      field: project_name
+      context_field: project_name
+      message: 'TITLE BLOCK — The FOR field reads "{found}" but this job''s project is "{expected}". Correct it to "{expected}".'
+      message_missing: 'TITLE BLOCK — Could not read the FOR field to compare it with the job project "{expected}". Verify it by hand.'
+
   - id: TB-DWGNO-FORMAT
     title: Drawing number matches the standard pattern
     rule_class: intrinsic

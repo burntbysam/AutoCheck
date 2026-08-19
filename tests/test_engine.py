@@ -55,7 +55,11 @@ def test_contamination_flags_foreign_identity_fields():
     s = Sheet(
         page_no=0, source_path="b.pdf", sheet_type="I", template=TemplateFamily.MAIN,
         text_layer=TextLayer.NATIVE_TEXT, extraction_confidence=1.0,
-        title_block={"job_number": _cell("8600", x=10, y=10), "customer": _cell("X", x=10, y=30),
+        # Customer matches the ctx on purpose: since TB-CUSTOMER-MATCHES exists
+        # (the canary-run rules, 2026-08-19) a wrong customer is a FOURTH real
+        # error, and this test measures only contamination + the pattern rule.
+        title_block={"job_number": _cell("8600", x=10, y=10),
+                     "customer": _cell("CAPE ELECTRIC", x=10, y=30),
                      "drawing_number": _cell("8600-205-I", x=10, y=50),
                      "scale": _cell("NTS", x=10, y=70)},
     )

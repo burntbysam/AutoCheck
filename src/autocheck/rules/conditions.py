@@ -572,6 +572,35 @@ def contamination_scan(sheet, ctx, params, doc) -> PrimitiveResult:
             _emit(code, cell, Region.TITLE_BLOCK,
                   params.get("message_field", params["message"]), field=fld)
 
+    # DISCRETE JOB NUMBERS: a LIST of tags rather than a single value, so it is
+    # scanned token-by-token — every CAL tag carries its own job code and each
+    # wrong one is its own error. This field was invisible to the rule on every
+    # readable sheet until Sam proved it with a canary job number (2026-08-19):
+    # checked against job 1337, all 47 readable sheets flagged only job_number
+    # and drawing_number while CAL8601 tags sat unexamined beside them. Runs
+    # unconditionally; overlap with the fallback scan below is handled by
+    # _emit's (code, position) de-duplication.
+    dj = sheet.title_block.get("discrete_jobs")
+    if dj and (dj.value or "").strip():
+        v = dj.value.strip()
+        tokens = list(identity_tokens(v, job))
+        for _kind, code, _off in tokens:
+            if code != job:
+                _emit(code, dj, Region.TITLE_BLOCK,
+                      params.get("message_field", params["message"]),
+                      field="DISCRETE JOB NUMBERS")
+        if not tokens:
+            # Same contract as the identity fields above: a job code we cannot
+            # read out of a populated field is a check we did not perform.
+            findings.append(_mk(
+                params["_rule_id"], params, status=Status.NEEDS_REVIEW,
+                page_no=sheet.page_no, sheet_type=sheet.sheet_type,
+                region=Region.TITLE_BLOCK,
+                message=f"NEEDS REVIEW — could not read a job number out of "
+                        f"the DISCRETE JOB NUMBERS \"{v}\" to compare against "
+                        f"job {job}. Verify by hand.",
+                bbox=dj.bbox, found=v, expected=job, confidence=0.4))
+
     # FALLBACK IDENTITY SCAN: the title block gave us nothing, so the page text is
     # all we have. Vector-only sheets land here, which is the whole point.
     #
@@ -699,6 +728,64 @@ def _same_text(a: str, b: str) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# Primitive: field_matches_context  (per-page: the field is on every sheet)
+# --------------------------------------------------------------------------- #
+def field_matches_context(sheet, ctx, params, doc) -> PrimitiveResult:
+    """A title-block field must equal the value given to AutoCheck.
+
+    Built after Sam's canary run (2026-08-19): a job context filled with known
+    nonsense proved CUST, CUSTOMER P.O. No. and FOR were never compared to
+    anything — only their POPULATED-ness was checked, and only for two of the
+    three. Asked directly, Sam decided all three must match. Measured before
+    building: all 38 readable sheets of the real job carry these values
+    character-for-character, so the rules cost no noise on a correct job.
+
+    Matching reuses ``_same_text``: case, runs of whitespace and trailing
+    punctuation are not errors. Field ABSENT while other title-block fields
+    were read off the page -> NEEDS_REVIEW naming the field, because FOR and
+    CUSTOMER P.O. have no POPULATED rule and silence here would be the hollow
+    pass in a fourth costume. Field absent because NOTHING was read off the
+    page -> no finding: the engine's readability gate already turns that into
+    a NEEDS_REVIEW skip, and a third repeat of "this sheet was not read" per
+    field is the 151-A1 noise lesson. The required context value is enforced
+    by the engine (extrinsic self-disable, never PASS).
+
+    params: field, context_field, label, message, message_missing.
+    Reconciliation: raw == emitted.
+    """
+    want = (getattr(ctx, params["context_field"], "") or "").strip()
+    cell = sheet.title_block.get(params["field"])
+    have = (cell.value or "").strip() if cell else ""
+
+    if not have:
+        # bbox is the proof a field came off the PAGE: sheet_of is derived
+        # from the filename and must not count as "the title block was read".
+        read_anything = any(
+            c and c.bbox for k, c in sheet.title_block.items()
+            if k != params["field"])
+        if not read_anything:
+            return PrimitiveResult([], raw_matches=0, examined=0)
+        return PrimitiveResult([_mk(
+            params["_rule_id"], params, status=Status.NEEDS_REVIEW,
+            page_no=sheet.page_no, sheet_type=sheet.sheet_type,
+            region=Region.TITLE_BLOCK,
+            message=_fmt(params.get("message_missing", params["message"]),
+                         found="(not found)", expected=want),
+            expected=want, confidence=0.4)], raw_matches=1, examined=0)
+
+    if _same_text(have, want):
+        return PrimitiveResult([], raw_matches=0, examined=1)
+
+    return PrimitiveResult([_mk(
+        params["_rule_id"], params, status=Status.FAIL,
+        page_no=sheet.page_no, sheet_type=sheet.sheet_type,
+        region=Region.TITLE_BLOCK,
+        message=_fmt(params["message"], found=have, expected=want),
+        bbox=cell.bbox, found=have, expected=want,
+        confidence=cell.confidence)], raw_matches=1, examined=1)
+
+
+# --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
 PRIMITIVES = {
@@ -709,4 +796,5 @@ PRIMITIVES = {
     "contamination_scan": contamination_scan,
     "fab_item_numbers_unique": fab_item_numbers_unique,
     "document_field_matches": document_field_matches,
+    "field_matches_context": field_matches_context,
 }
