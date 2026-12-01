@@ -1460,3 +1460,81 @@ coordinate steps 0.0001-0.04 pt).
   dimensions (not grabbing any point/line); unconnected lines (meant to meet at
   an endpoint/corner but fall short, run past, or run off at an angle).
   **This is a sample, not the catalog. Do not treat the list as complete.**
+
+## FIRST LOOK INSIDE THE DWGs — five source drawings probed (Sam, 2026-12-01)
+
+Sam sent native DWGs for 131-A5, 011-CG, 151-A1, 205-I and 202-I. All are
+`AC1032` (AutoCAD 2018+ format), model space in inches. NOTHING is built; this
+is what the files contain, measured, so the design starts from facts.
+
+**Reader: `ezdwg` 0.22 from PyPI** (Rust core, no AutoCAD, no converter) opened
+all five and decoded LINE / LWPOLYLINE / ARC / CIRCLE / TEXT / MTEXT / INSERT /
+LEADER / HATCH / DIMENSION with layers. It lives only in a scratch venv; it is
+NOT a project dependency and nobody has vetted it for shipping. (Building
+LibreDWG from a downloaded tarball was refused by the session's permission
+layer — do not retry that route without Sam.)
+
+**1. The vector-text trap does not exist at the DWG level.** `8601-205-I` is
+vector-only as a PDF (~70 native chars, OCR-only). Its DWG holds 204 TEXT
+entities as plain strings. Every title-block value sits on its own layer:
+`BOM CUS` = project number, `BOM DJN` = discrete job numbers, `BOM TTL` =
+drawing number, on all five files.
+
+**2. A typed-in dimension is a direct lookup.** Each DIMENSION stores
+`actual_measurement` separately from its `text` override; `<>` in the text means
+"the measured value goes here" (`'<>%%p.020"'` → 9.605 ±.020"). Text with no
+`<>` is a typed value. **Across all five drawings: 135 dimensions, ZERO typed
+over** — so the check is silent on known-good drawings. It has never been seen
+to FIRE; that needs a known-bad DWG.
+
+**3. Scale factors are stored, exactly.** On 011-CG the 13 dimensions in style
+`Standard 1X$0` have measured/drawn = 1.000000 and the 8 in `Standard X4` have
+exactly 0.250000 — and the sheet carries the note
+`(REFERENCE DIMENSIONS) - 4X SCALE`. So a scale note can be checked against the
+style of the dimensions it governs. The Model layout's `plot_scale` is also
+stored: 131-A5 = 1 : 1.5608757, i.e. 46.13 pt/in — the exact figure measured
+off the PDF in the entry above.
+
+**4. The BOM is an AutoCAD MECHANICAL parts list, and this reader cannot read
+its rows.** The files hold `ACMBOM` / `ACMBOMROW` / `ACMPARTLIST` /
+`ACMDATAENTRY` objects. Row counts match the PDF exactly (011-CG: 48 `ACMBOMROW`
+vs 48 rows extracted from the PDF; 131-A5: 8 vs 8; 151-A1: 39), so that IS the
+BOM — but `ezdwg` only lists these objects, it does not decode them. 205-I and
+202-I have no BOM objects. Options, undecided: take BOM text from the PDF (works
+today on readable sheets) and geometry from the DWG; or have AutoCAD Mechanical
+export the BOM; or decode the objects ourselves (unknown effort).
+
+**5. Bubbles are plain geometry, not smart balloons.** On 011-CG: 20 circles on
+layer `D` (radius 4.82), each containing exactly one number TEXT, plus 18
+three-point LEADERs on `AM_5`. Numbers found: 1-7, 9-16, 19 (4, 5, 6 and 10
+twice). The BOM has 48 items. **So "every BOM row has a bubble" is FALSE on a
+known-good drawing — do not build it.** "Every bubble number exists in the BOM"
+holds here. What a bubble's leader POINTS AT has not been examined.
+
+**6. "Floating dimension = non-associative" would be WRONG.** `DIMASSOC` objects
+exist for only 7 of 22 dimensions on 011-CG, 1 of 8 on 131-A5, 36 of 72 on
+151-A1, and 0 on 205-I and 202-I. Most dimensions on good drawings are not
+associative. The usable test is whether the anchor points sit on geometry:
+208 of 259 anchors lie exactly on top-level geometry, 36 are farther than 0.05"
+(expected: 86-299 INSERT blocks per busy sheet were NOT expanded in this probe),
+and **15 sit within 0.05" of geometry without touching it.** One is concrete on
+131-A5: the 9.605" hole-to-hole dimension has one anchor exactly on a hole
+centre (36.9661, 44.549) and the other 0.010" ABOVE the opposite hole centre
+(46.5711, 44.559). The value is unaffected because the dimension is horizontal.
+Whether that is an error by Sam's standard is HIS call — ask, do not decide.
+
+**7. Near-miss line ends exist on good drawings.** Endpoints of non-annotation
+lines that come within 0.03" of another endpoint without meeting: 0 on 131-A5,
+205-I, 202-I; **21 on 011-CG and 93 on 151-A1** (of those 114: 14 under
+0.0001", 56 between 0.0001" and 0.001", 27 between 0.001" and 0.01", 17 above).
+Some will be legitimately separate features. Endpoint-to-mid-line (falls short /
+runs past) was not tested. The threshold and what counts are Sam's to define,
+and it needs a known-bad example before it can be trusted either way.
+
+**8. The DWG and the PDF can disagree — in both directions.** The 205-I DWG
+reads `8601-205-I`, project `8601`, `CAL8601N071CG, 081CG`: the wrong-job
+"8600" that the REV 1 PDF carries has been corrected in the source. The 202-I
+DWG STILL reads `REFERENCE BILL OF MATERIAL # 8602-011,021,...`. Checking the
+DWG is therefore not the same as checking what was issued; any DWG-based check
+must also establish which PDF the DWG corresponds to. (The uploaded filenames
+read `REV _ SHT 1 OF 1` — no revision in the name.)
