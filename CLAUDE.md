@@ -1369,3 +1369,94 @@ verified the new tests against the parent source in a `git worktree` — and got
 editable finder to the LIVE source no matter which directory pytest runs in.
 The worktree was testing the fix against itself. Stashing the src changes in
 place is the reliable way; the worktree method silently measures nothing.
+
+## Sizing the BOM + geometry milestone — measurements and Sam's answers (2026-12-01)
+
+Sam asked how feasible it is to grow AutoCheck into a BOM + geometry checker
+across full jobs, partial jobs and single drawings. NOTHING is designed or
+built yet. This entry records what was measured and what Sam said, because both
+would be expensive to rediscover.
+
+### The PDFs carry AutoCAD's LAYERS
+**Every MAIN-template corpus PDF exports AutoCAD's layer table as PDF optional
+content groups, and PyMuPDF attributes each vector path AND each text span to
+its layer** (`get_drawings()[i]["layer"]`, `get_texttrace()[i]["layer"]`).
+11-36 layers per sheet. The FAB form (`141F`) has none — it is not a CAD export.
+
+Layer names seen: `Title Block`, `Border`, `TBORDER`, `Dimension`/`DIMENSION`/
+`DIM`, `TEXT`/`Text`, `Hidden`/`GHIDDEN`, `Center`/`GCENTER`, `PHANTOM`,
+`Equipment`, `Hardware`, `Conductor`, `Bus`, `Bar`, `Steel`, `Section View`,
+`AM_5`/`AM_7`/`AM_CL`, and a `BOM ...` family: `BOM CUS`, `BOM DJN`, `BOM TTL`,
+`BOM CAL`, `BOM DSC`, `BOM QTY`, `BOM REV`, `BOM SHT SIZE`. **Casing and
+spelling vary between sheets** (`Dimension` vs `DIMENSION` vs `DIM`), so
+anything built on this needs a normalising alias table and must treat an
+unrecognised layer as unknown, not as absent.
+
+1. **It holds on VECTOR-ONLY sheets.** On `8601-205-I` the stroked glyphs of the
+   DISCRETE JOB NUMBERS field are 20 paths on layer `BOM DJN` (x 564-643,
+   y 577-583); the customer is on `BOM CUS`, the title on `BOM TTL`. So the
+   title-block fields of a sheet with no text layer can be located by LAYER and
+   OCR'd in isolation, instead of OCR'ing the whole page and guessing which
+   token is which. This could shrink the vector-only NEEDS_REVIEW floor. Do not
+   promote such a sheet to PASS without Sam deciding what "verified" means for
+   an OCR'd field.
+2. **Geometry is pre-sorted by meaning.** Dimension geometry (46 paths on
+   131-A5, 455 on 151-A1) is separable from part outlines, hidden lines and the
+   border without inferring it from shape.
+
+Unmeasured: only the 8 corpus drawings were probed, not the 61-drawing job;
+`(none)`-layer content exists on every sheet (59-268 paths, 70-174 text spans)
+and is uncharacterised; **whether the layer export is a plot setting that could
+be off is unknown — Sam was asked and is "not sure".** Bubble-sized circles
+were found by a crude shape test (4 on 131-A5, 20 on 011-CG) with no check that
+they ARE bubbles.
+
+### Dimensions on a PDF calibrate EACH OTHER — measured on 8601-131-A5
+Sam asked whether adding a graphic line scale to every drawing would let
+dimensions be checked on the PDF. Measured first: the distance between each
+dimension's two EXTENSION lines, divided by its printed value —
+
+| printed | extension-line spacing | pt per inch |
+|---|---|---|
+| 10.000" | 461.2 pt | 46.12 |
+| 9.605"  | 442.9 pt | 46.11 |
+| 4 1/2"  | 207.6 pt | 46.13 |
+| 4.105"  | 189.4 pt | 46.14 |
+
+Four dimensions, two directions, agreeing to **0.07%** — on a sheet whose title
+block says `SCALE NTS`. So a view is internally to scale even when the sheet is
+"not to scale", no scale bar is needed to find the factor, and a typed-in
+dimension would stand out: Ø9/16 drawn at 1/2 is a 12.5% disagreement against
+0.07% noise. PDF coordinates are not snapped to a coarse plot grid (smallest
+coordinate steps 0.0001-0.04 pt).
+- **Measure between EXTENSION lines, not along the dimension line.** The
+  dimension line stops short at the arrowheads (449.64 pt for the 10" one) and
+  gives 44.96 pt/in — a 2.5% error that would bury real findings.
+- **The tolerance must be the dimension's ROUNDING, not a fixed percentage.**
+  The same sheet prints `3/16" [5.02]`: 5.02 mm is 0.1975", which is exactly
+  (10.000 - 9.605) / 2. The inch value is rounded to the nearest 1/16; the
+  bracketed millimetre value is the true one. On a known-good drawing. A naive
+  check would accuse it (5% off) and a naive chain-sum would too
+  (3/16 + 9.605 + 3/16 = 9.98, not 10.000). Where a bracketed mm value exists
+  it is the better number to test.
+- This was paired BY HAND on the simplest sheet in the corpus. Pairing text to
+  extension lines automatically, per view, on a sheet like 151-A1 (73 dimension
+  texts) is the unsolved part, and on vector-only sheets the values must be
+  OCR'd, fractions included.
+
+### Sam's answers (verbatim where it matters)
+- **DWG is readily available** and can be converted to DXF if necessary. This
+  is the bigger fact: a DWG dimension stores its measured value separately from
+  any typed override, and geometry has exact coordinates — no scale inference,
+  no OCR, no tolerance guessing. NO DWG HAS BEEN SEEN YET. The `AM_*` layers
+  suggest AutoCAD Mechanical, whose BOM/balloon objects may not be readable
+  outside AutoCAD; unknown until a file is probed.
+- **Real geometry/BOM errors, Sam's examples** ("far more than four ... I could
+  sit here all day"): material in the BOM not matching what is drawn (drawn 1"
+  thick AL, BOM calls 3/4" AL, or a different material such as CU); BOM bubbles
+  not matching what they point at; "typed in" dimensions (a hole annotated
+  Ø9/16" and drawn at 1/2"); a missing scale note under a specific part; an
+  incorrect scale note; dimensions pulled from the wrong line/point; floating
+  dimensions (not grabbing any point/line); unconnected lines (meant to meet at
+  an endpoint/corner but fall short, run past, or run off at an angle).
+  **This is a sample, not the catalog. Do not treat the list as complete.**
