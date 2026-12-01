@@ -1538,3 +1538,59 @@ DWG STILL reads `REFERENCE BILL OF MATERIAL # 8602-011,021,...`. Checking the
 DWG is therefore not the same as checking what was issued; any DWG-based check
 must also establish which PDF the DWG corresponds to. (The uploaded filenames
 read `REV _ SHT 1 OF 1` — no revision in the name.)
+
+## Sam's rulings on the geometry checks, and where the drawings are heading (2026-12-01)
+
+Answers to the four questions raised by the DWG probe above. These are Sam's
+decisions, recorded in his terms.
+
+- **CORRECTION to my own wording.** I reported "every BOM row has a bubble" as a
+  rule that turned out false. Sam never said it — it was MY guess, and the data
+  disproved my guess, not his rule. His rule: **"every bubble should always be
+  labelled according to the correct BOM row."** i.e. the number in a bubble must
+  be the BOM row of the thing it points at. Bubble -> BOM, never BOM -> bubble.
+- **Dimension anchors (decided).** "Anchor points should always sit on real
+  geometry or a point directly based on geometry such as the center of an
+  arc/circle." So an anchor near geometry but not on it IS an error. By that
+  rule the 131-A5 anchor recorded above (0.010" above a hole centre) is a
+  finding on a drawing the corpus calls known-good; the corpus ground truth for
+  131-A5 covers TEXT errors only and says nothing about its geometry. Derived
+  points to allow, at minimum: endpoints, circle/arc centres. Midpoints,
+  intersections, quadrants and points ON a line were NOT discussed — ask before
+  treating them as errors or as allowed.
+- **Unconnected lines (NOT decided — Sam does not know how to discriminate
+  either).** "Some features have legitimate gaps, but that's where geometric
+  discrimination is needed and I don't know how to solve it." His suggestion,
+  offered tentatively: endpoints not touching that are within 0.XXX" of each
+  other, possibly only where closing the gap "would create a solid shape".
+  The distance is literally unspecified ("0.XXX"). Treat this as an open design
+  problem to be worked against a known-bad example, not a rule to implement.
+- **BOM source.** CSV exports of the BOM are available. The shop is moving to a
+  NEW TEMPLATE, "almost identical, but uses tables", and to VANILLA AutoCAD
+  "soon" — so the AutoCAD Mechanical parts-list objects (`ACMBOM*`) that the
+  reader could not decode are on their way out. Do not spend effort decoding
+  them. Sam offered to make the known-bad DWG in the new template; accepted.
+  NO new-template file has been seen: whether the reader decodes its tables is
+  unknown until one is probed.
+- **`ezdwg` cannot write these drawings back.** Asked whether it can edit DWGs:
+  it has an edit/write API, but on 131-A5 a lossless edit is refused outright,
+  and the lossy path fails to write 209 entities (all 8 dimensions, hatches,
+  leaders, splines, the parts list). So it is read-only for our purposes, which
+  is what "never modify the original" wants anyway, and it means known-bad
+  fixtures must come from AutoCAD, not from us mutating good files.
+
+## Approval queue (ManualQ)
+
+In auto permission mode, Claude Code's classifier sometimes hard-blocks an action the work needs. Chat consent cannot override it, since the classifier never sees the conversation, and Claude cannot grant itself permissions. The protocol:
+
+1. **Queue the atom, keep moving.** When a task hits a blocked step, record only the exact blocked action in `.claude/state/approval-queue.md`: what was blocked, why it matters, and the minimal approval that clears it. Distill recurring needs into a narrow standing allow rule; one-off blocks stay single items. Finish every branch of the work that does not depend on the blocked step, and note the parked dependents in the queue entry.
+2. **Header every reply, but only while items are pending.** While the queue holds any item under Pending, every reply opens with one line: the hourglass character, then "Approval queue (N): " and the item titles joined by "; ". An empty queue shows no header, ever. Every session checks the queue file at start; this instruction is the mechanism that makes new sessions pick it up.
+3. **Batch on the user's signal; the manual window is surgical.** When the user switches to manual mode and says go, present the whole queue as one numbered package in minimal form: for each item, the exact action, its worst case, and how many permission prompts it will cost. The user approves, amends, or rejects per item. During the window, execute only the approved items and nothing else: every prompt the user taps must map one-to-one onto the package. Then tell the user to switch back to auto, and only then run the parked dependents and anything the approval unblocked. Work that could run in auto never runs in manual; the user's approval taps are spent only on what needs them. Move executed items to the queue file's Cleared section.
+
+   End-of-window message: once the window's items are done, say only that the approved tasks completed and the user can switch back to auto. Nothing else: no asides, no discoveries, no corrections. Anything else worth saying waits until auto is restored.
+
+   Chain exception: when a blocked step's successors will foreseeably be blocked too, queue and present them as one chain and stay in manual until the whole chain is reviewed and done. The goal is minimum total manual time, not the fewest steps per switch. Auto-safe work still waits for auto even inside a chain window.
+4. **Honesty guard.** The queue exists because the classifier cannot see conversation context, not to launder risk. If something was blocked for a good reason, say that instead of queueing it. Drop stale items with a note, never silently.
+5. **Retire recurring approvals.** When a category of block keeps recurring, propose a narrow standing allow rule in `.claude/settings.json` (checked before the classifier, and deterministic) as its own queue item, so each approval the user grants makes future asks rarer.
+
+Manual-mode note: the package is the decision layer; the harness still shows one prompt per executed action, and those prompts should match the package exactly. A prompt that does not match the package is a red flag, and the user should reject it.
